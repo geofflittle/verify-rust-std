@@ -2052,8 +2052,10 @@ pub mod verify {
     // The harnesses of this section are bounded in exactly one
     // dimension: the haystack is at most `HAYSTACK_BYTES` bytes long,
     // and every harness that unwinds a search loop carries the matching
-    // `#[kani::unwind]` bound. Within the bound the proofs of this
-    // section are exhaustive:
+    // `#[kani::unwind]` bound. The harnesses whose names end in
+    // `_unbounded`, in the section at the end of this module, bound the
+    // haystack by nothing and are outside everything this paragraph
+    // says. Within the bound the proofs of this section are exhaustive:
     //   - every haystack: contents and length are symbolic, so every
     //     valid UTF-8 string of at most HAYSTACK_BYTES bytes, with every
     //     combination of the four UTF-8 width classes that fits, is one
@@ -2102,21 +2104,29 @@ pub mod verify {
     // re-establishes `C`) together with the bounded end-to-end harnesses
     // that run the real default bodies. The two remaining loops,
     // `CharSearcher::next_match`/`next_match_back`, are unwound within
-    // the same bound.
+    // the same bound by the harnesses of this section. The pair of
+    // `_unbounded` harnesses at the end of this module abstracts them by
+    // an invariant instead, over a haystack whose length no constant
+    // bounds, by running `next_match_contracted` and
+    // `next_match_back_contracted`, which are those two bodies with an
+    // invariant on the loop and nothing else changed.
     //
     // Nothing outside this module changes. `pattern.rs` outside
     // `pub mod verify` is byte identical to `main`, so a harness anywhere
     // in the repository sees the searcher bodies it saw before, and what
     // the two match harnesses here check on exit they check by asserting
-    // it rather than by a contract on the shipped method.
+    // it rather than by a contract on the shipped method. The price is
+    // that the two abstracted proofs run a copy, which a reader checks by
+    // diffing it against the body beside it.
     //
     // What a harness running either match body has to attach. The slice
     // comparison `slice == &self.utf8_encoded[..]` lowers to the model
     // checker's own `memcmp`, whose loop is unwound to the length
-    // compared. A harness over a bounded haystack carries an unwind bound
+    // compared and whose locals are linked in after a loop's write set is
+    // inferred. A harness over a bounded haystack carries an unwind bound
     // that covers it, or attaches `standin_slice_eq` to
-    // `<[u8] as crate::cmp::PartialEq<[u8]>>::eq`, which is what the two
-    // here do.
+    // `<[u8] as crate::cmp::PartialEq<[u8]>>::eq`, and a harness over a
+    // haystack of any length must attach it.
     // ==================================================================
 
     /// Maximum haystack length in bytes for the harnesses of this section
@@ -2938,5 +2948,793 @@ pub mod verify {
         next_match_back: verify_cp_next_match_back,
         next_reject: verify_cp_next_reject,
         next_reject_back: verify_cp_next_reject_back,
+    }
+
+    // ==================================================================
+    // Harnesses over a haystack whose length is not bounded
+    //
+    // The harnesses above run over a haystack of at most
+    // `HAYSTACK_BYTES` bytes held in a stack array. The harnesses below
+    // run over a haystack whose length is a symbolic `usize` carrying no
+    // constant bound below the model's own, which `MODEL_OFFSET_BITS`
+    // states. They cover the searcher's creation and its two single step
+    // methods for every searcher type of this challenge, and the two
+    // match methods of `CharSearcher`. What they do not cover is the
+    // reject methods of every type and the match methods of the five
+    // multi character types, which stay above at `HAYSTACK_BYTES`.
+    //
+    // Where the haystack comes from. `core` has no allocator, so the
+    // buffer is obtained from the C allocator declared as a foreign
+    // function, which the model checker models itself. Nothing here links
+    // against a C library and nothing here depends on a global allocator.
+    //
+    // What is assumed about its bytes, and where. The buffer's bytes are
+    // arbitrary, so the `str` built over them ranges over a superset of
+    // the valid UTF-8 strings. Each harness then states one instance of
+    // `utf8_character_at` where the offset its method reads begins a
+    // character, or of `utf8_character_ends_at` where the method reads
+    // the character ending a window. The challenge's Assumptions section
+    // grants any UTF-8 string property of the haystack in as many words,
+    // and an instance at one offset claims strictly less than validity
+    // everywhere: it excludes no valid haystack and it admits haystacks
+    // that are invalid elsewhere. Both predicates hold at every offset of
+    // every valid UTF-8 string, which is what makes stating one at an
+    // offset a method computed prune nothing the granted hypothesis does
+    // not prune already.
+    //
+    // Why the fact is stated at an offset rather than over the whole
+    // haystack. A statement over every offset of a haystack of symbolic
+    // length needs a quantifier whose range is not a compile time
+    // constant, which the back end this repository's script runs replaces
+    // with a free variable, so it constrains nothing. The methods
+    // verified here read a constant number of bytes at one offset, so an
+    // instance at that offset is all they need. A haystack filtered
+    // through `run_utf8_validation` would be unconstrained for a second
+    // reason, since `-Z loop-contracts` abstracts that function's own
+    // loops, and nothing here calls the validator.
+    //
+    // What carries the two `CharSearcher` match methods. Their loops run
+    // once per scan hit, which a symbolic length leaves unbounded, so
+    // each is run through the copy of it that carries an invariant,
+    // `next_match_contracted` or `next_match_back_contracted`, and is
+    // abstracted rather than unwound. Two stand ins keep the abstraction
+    // tractable, `standin_scan` and `standin_slice_eq` below. Nothing in
+    // this is visible outside this module: the shipped bodies carry no
+    // invariant, so a harness anywhere else in the repository that runs
+    // them is under no obligation this branch created.
+    //
+    // The `#[kani::unwind]` bounds below bound nothing about the
+    // haystack. Fifteen of the twenty harnesses here carry one, the three
+    // attribute sites of `unbounded_mces_harnesses!` at its five call
+    // sites. What each bounds is the pattern's own `MultiCharEq::matches`
+    // scan over the at most two characters the pattern holds, and a bound
+    // of 4 unwinds it completely. A bound too small is a failing
+    // unwinding assertion rather than a silently truncated proof.
+    //
+    // What is unbounded here and what is not. The haystack's length is
+    // unbounded. The pattern is held at two characters or fewer, as it is
+    // in the bounded harnesses above.
+    //
+    // The loop contracts runs pass the model checker an option that turns
+    // off its side effect check for invariant expressions, so an
+    // invariant that changed state would not be rejected. The three
+    // invariants in this module read fields, bindings taken on entry and
+    // two pure accessors, `utf8_size` and `len`, and change nothing.
+    // ==================================================================
+
+    unsafe extern "C" {
+        /// The C allocator, declared rather than imported, because `core`
+        /// names no allocator of its own. The model checker has its own
+        /// model of this call, so a harness reaching it neither links
+        /// against a C library nor depends on a global allocator.
+        fn malloc(size: usize) -> *mut u8;
+    }
+
+    /// The largest allocation a loop's write set can be tracked over under
+    /// the `--object-bits 12` that `scripts/run-kani.sh` passes on every
+    /// verify path. At `1 << 52` a buffer written under a loop contract
+    /// fails two checks inside the write set machinery, the offset bits
+    /// overflow on its upper bound and the size against the model's own
+    /// maximum allocation size. The constant is the tool's, not the
+    /// property's: `1 << 51` bytes is about 2.25 petabytes.
+    const MODEL_OFFSET_BITS: u32 = 51;
+
+    /// A haystack whose length is a symbolic `usize` carrying no constant
+    /// bound below the model's own, every byte of it written before any of
+    /// it is read. The written value is arbitrary, so the string still
+    /// ranges over a superset of the valid UTF-8 strings of that length,
+    /// and what each harness needs of the bytes is stated by
+    /// `utf8_character_at` at the one offset the method under verification
+    /// reads.
+    ///
+    /// The buffer is written twice. The single `write_bytes` sets every
+    /// byte to one arbitrary value in one step, which is the form the
+    /// memory initialization checker follows over a symbolic length. The
+    /// loop after it gives each byte its own arbitrary value, and it
+    /// carries an invariant rather than an unwind bound because a symbolic
+    /// length bounds it by nothing.
+    fn unbounded_haystack() -> &'static str {
+        let n: usize = kani::any();
+        // The tool's pointer encoding, not a bound on any property being
+        // verified. The empty haystack is admitted, and the cover below
+        // says it is reachable.
+        kani::assume(n < (1usize << MODEL_OFFSET_BITS));
+        let p = unsafe { malloc(n) };
+        kani::assume(!p.is_null());
+        // SAFETY: the allocation succeeded and is `n` bytes long.
+        unsafe { crate::ptr::write_bytes(p, kani::any(), n) };
+        let mut i = 0usize;
+        #[safety::loop_invariant(i <= n)]
+        while i < n {
+            // SAFETY: `i < n` and the allocation is `n` bytes long.
+            unsafe { *p.add(i) = kani::any() };
+            i += 1;
+        }
+        kani::cover(n == 0, "the haystack is empty");
+        // SAFETY: the allocation succeeded, is `n` bytes long, is written
+        // in full by the two writes above, and outlives every harness that
+        // reads it.
+        let bytes = unsafe { crate::slice::from_raw_parts(p, n) };
+        // SAFETY: the bytes are arbitrary, so this ranges over a superset
+        // of the valid UTF-8 strings of that length. Every harness below
+        // states what it needs of them at the offset it reads, and a
+        // property proved over the superset holds over the valid ones.
+        unsafe { crate::str::from_utf8_unchecked(bytes) }
+    }
+
+    /// Whether a byte begins a character rather than continuing one.
+    /// This is the test `str::is_char_boundary` applies to the byte at an
+    /// in-bounds index.
+    fn leads_a_character(b: u8) -> bool {
+        (b as i8) >= -0x40
+    }
+
+    /// The width in bytes of the character a leading byte begins.
+    fn encoded_width(b0: u8) -> usize {
+        if b0 < 0x80 {
+            1
+        } else if b0 < 0xE0 {
+            2
+        } else if b0 < 0xF0 {
+            3
+        } else {
+            4
+        }
+    }
+
+    /// Whether a character the encoding admits begins at `k` and is `w`
+    /// bytes wide, complete inside `bytes`. The second byte's range comes
+    /// from the encoding's own table, and the four leading bytes named
+    /// separately are the ones that would otherwise admit an overlong
+    /// form, a surrogate or a value above the last scalar value.
+    fn character_starts_at(bytes: &[u8], k: usize, w: usize) -> bool {
+        if k + w > bytes.len() {
+            return false;
+        }
+        let b0 = bytes[k];
+        // 0xC0, 0xC1 and anything above 0xF4 begin no character.
+        if !(b0 < 0x80 || (b0 >= 0xC2 && b0 <= 0xF4)) {
+            return false;
+        }
+        if encoded_width(b0) != w {
+            return false;
+        }
+        if w >= 2 {
+            let b1 = bytes[k + 1];
+            let ok = if b0 == 0xE0 {
+                b1 >= 0xA0 && b1 <= 0xBF
+            } else if b0 == 0xED {
+                b1 >= 0x80 && b1 <= 0x9F
+            } else if b0 == 0xF0 {
+                b1 >= 0x90 && b1 <= 0xBF
+            } else if b0 == 0xF4 {
+                b1 >= 0x80 && b1 <= 0x8F
+            } else {
+                !leads_a_character(b1)
+            };
+            if !ok {
+                return false;
+            }
+        }
+        if w >= 3 && leads_a_character(bytes[k + 2]) {
+            return false;
+        }
+        if w >= 4 && leads_a_character(bytes[k + 3]) {
+            return false;
+        }
+        true
+    }
+
+    /// One instance of UTF-8 validity, at the single offset `i`: where
+    /// `i` is a character boundary of the haystack, a character the
+    /// encoding admits begins there, is complete, and is followed either
+    /// by the end of the haystack or by another character's first byte.
+    ///
+    /// The antecedent is `is_char_boundary` rather than a test on the
+    /// byte, which matters at index 0, where `is_char_boundary` answers
+    /// true without reading anything. Under that antecedent the predicate
+    /// holds at every index of every valid UTF-8 string, which is the
+    /// property that makes it safe to state at an offset a method
+    /// computed: it prunes nothing that the granted hypothesis does not
+    /// prune already, and it leaves the offset's own boundary status to
+    /// be earned rather than assumed. A form stated without the
+    /// antecedent is false inside a character, and assuming it where a
+    /// method landed can turn a failing check into a passing one.
+    fn utf8_character_at(haystack: &str, i: usize) -> bool {
+        let bytes = haystack.as_bytes();
+        if !haystack.is_char_boundary(i) || i >= bytes.len() {
+            return true;
+        }
+        let w = encoded_width(bytes[i]);
+        character_starts_at(bytes, i, w)
+            && (i + w == bytes.len() || leads_a_character(bytes[i + w]))
+    }
+
+    /// The same instance for the character a backward step reads: where
+    /// both ends of the window `[lo, hi)` are character boundaries, some
+    /// character of the haystack ends exactly at `hi`. A character is at
+    /// most four bytes wide, so its start is found in four steps and no
+    /// quantifier is involved.
+    fn utf8_character_ends_at(haystack: &str, lo: usize, hi: usize) -> bool {
+        let bytes = haystack.as_bytes();
+        if hi > bytes.len() || lo >= hi {
+            return true;
+        }
+        if !haystack.is_char_boundary(lo) || !haystack.is_char_boundary(hi) {
+            return true;
+        }
+        (hi >= 1 && hi - 1 >= lo && character_starts_at(bytes, hi - 1, 1))
+            || (hi >= 2 && hi - 2 >= lo && character_starts_at(bytes, hi - 2, 2))
+            || (hi >= 3 && hi - 3 >= lo && character_starts_at(bytes, hi - 3, 3))
+            || (hi >= 4 && hi - 4 >= lo && character_starts_at(bytes, hi - 4, 4))
+    }
+
+    /// The forward instance. Two of its call sites state it at an offset
+    /// the method computed rather than at one the caller held, which is
+    /// sound for this predicate and for no weaker one: under the
+    /// `is_char_boundary` antecedent it holds at every offset of every
+    /// valid UTF-8 haystack, so it excludes no valid haystack whichever
+    /// offset it is stated at.
+    fn assume_character_at(haystack: &str, i: usize) {
+        kani::assume(utf8_character_at(haystack, i));
+    }
+
+    /// The instance for a character read at the end of a window, which
+    /// `utf8_character_ends_at` states over the window rather than at one
+    /// offset because the width of that character is what the reader is
+    /// looking for.
+    fn assume_character_ends_at(haystack: &str, lo: usize, hi: usize) {
+        kani::assume(utf8_character_ends_at(haystack, lo, hi));
+    }
+
+    /// Stands in for `memchr::memchr` and `memchr::memrchr` where the
+    /// haystack length is symbolic. It claims only what the proofs use:
+    /// a returned index is inside the slice it was given, or nothing is
+    /// returned. It claims neither that the index holds the byte nor that
+    /// it is the first or last such index, so every behaviour the real
+    /// scan has is one of its behaviours and a proof under it covers the
+    /// real call.
+    ///
+    /// This is weaker than `stub_memchr` and `stub_memrchr`, which model
+    /// the first and last occurrence contract exactly. Those two are
+    /// written out over the indices a `HAYSTACK_BYTES` byte haystack has,
+    /// so a slice longer than that is a failing assertion in them, which
+    /// is what the harnesses here would hit. The two ways of standing in
+    /// for the scan agree on everything these proofs ask of it.
+    fn standin_scan(_x: u8, text: &[u8]) -> Option<usize> {
+        if kani::any() {
+            let i: usize = kani::any();
+            kani::assume(i < text.len());
+            Some(i)
+        } else {
+            None
+        }
+    }
+
+    /// Criterion 1 for `char::into_searcher` over a haystack whose length
+    /// is not bounded. Nothing is assumed about the haystack's bytes: the
+    /// invariant's two boundary clauses sit at 0 and at the length, where
+    /// `is_char_boundary` answers without reading a byte, so the
+    /// constructor establishes `C` over the whole superset.
+    #[kani::proof]
+    pub fn verify_cs_into_searcher_unbounded() {
+        let haystack = unbounded_haystack();
+        let needle: char = kani::any();
+        kani::cover(haystack.len() > 1000, "the haystack is longer than a thousand bytes");
+        kani::cover(needle.len_utf8() == 4, "a four byte needle was given to the constructor");
+        let searcher = needle.into_searcher(haystack);
+        assert!(type_invariant_cs(&searcher));
+        assert!(searcher.finger == 0);
+        assert!(searcher.finger_back == haystack.len());
+    }
+
+    /// Criteria 2 and 3 for the real `CharSearcher::next` over a haystack
+    /// whose length is not bounded. The method decodes the character at
+    /// the finger, and core's decoder ends in an unchecked conversion to
+    /// a scalar value, so the instance is stated at the finger the method
+    /// is entered with. A `Match` is held to the needle's own width,
+    /// which is what makes it a match rather than a step.
+    #[kani::proof]
+    pub fn verify_cs_next_unbounded() {
+        let haystack = unbounded_haystack();
+        let mut s = any_char_searcher(haystack);
+        let entry_finger = s.finger;
+        let entry_back = s.finger_back;
+        assume_character_at(haystack, entry_finger);
+        kani::cover(haystack.len() > 1000, "the haystack is longer than a thousand bytes");
+        match s.next() {
+            SearchStep::Match(a, b) => {
+                assert_valid_range(haystack, a, b);
+                assert!(a == entry_finger);
+                assert!(a < b);
+                assert!(b == s.finger);
+                assert!(b <= entry_back);
+                assert!(b - a == s.utf8_size());
+                kani::cover(true, "next accepted the character as the needle");
+            }
+            SearchStep::Reject(a, b) => {
+                assert_valid_range(haystack, a, b);
+                assert!(a == entry_finger);
+                assert!(a < b);
+                assert!(b == s.finger);
+                assert!(b <= entry_back);
+                kani::cover(b - a == 4, "next stepped over a four byte character");
+                kani::cover(b - a == 1, "next stepped over a one byte character");
+            }
+            SearchStep::Done => {
+                assert!(s.finger == entry_finger);
+                kani::cover(true, "next returned Done");
+            }
+        }
+        assert!(s.finger_back == entry_back);
+        assert!(type_invariant_cs(&s));
+    }
+
+    /// Criteria 2 and 3 for the real `CharSearcher::next_back` over a
+    /// haystack whose length is not bounded. The character this method
+    /// decodes is the one ending at the back finger, so the instance is
+    /// the backward one over the window the method is entered with.
+    #[kani::proof]
+    pub fn verify_cs_next_back_unbounded() {
+        let haystack = unbounded_haystack();
+        let mut s = any_char_searcher(haystack);
+        let entry_finger = s.finger;
+        let entry_back = s.finger_back;
+        assume_character_ends_at(haystack, entry_finger, entry_back);
+        kani::cover(haystack.len() > 1000, "the haystack is longer than a thousand bytes");
+        match s.next_back() {
+            SearchStep::Match(a, b) => {
+                assert_valid_range(haystack, a, b);
+                assert!(b == entry_back);
+                assert!(a < b);
+                assert!(a == s.finger_back);
+                assert!(entry_finger <= a);
+                assert!(b - a == s.utf8_size());
+                kani::cover(true, "next_back accepted the character as the needle");
+            }
+            SearchStep::Reject(a, b) => {
+                assert_valid_range(haystack, a, b);
+                assert!(b == entry_back);
+                assert!(a < b);
+                assert!(a == s.finger_back);
+                assert!(entry_finger <= a);
+                kani::cover(b - a == 4, "next_back stepped over a four byte character");
+                kani::cover(b - a == 1, "next_back stepped over a one byte character");
+            }
+            SearchStep::Done => {
+                assert!(s.finger_back == entry_back);
+                kani::cover(true, "next_back returned Done");
+            }
+        }
+        assert!(s.finger == entry_finger);
+        assert!(type_invariant_cs(&s));
+    }
+
+    impl<'a> CharSearcher<'a> {
+        /// `CharSearcher::next_match`'s loop under an invariant, so that a
+        /// proof can abstract it instead of unwinding it once per byte of
+        /// the haystack. Every line below the invariant is the shipped
+        /// body's, at one more level of indentation, so the two read side
+        /// by side.
+        ///
+        /// The invariant states what the abstraction otherwise loses: the
+        /// finger only moves forward from the value the method was entered
+        /// with, the two cursors stay ordered and within the haystack, and
+        /// the needle width stays inside the range the unchecked index of
+        /// `utf8_encoded` relies on. The binding holds the entry finger,
+        /// which an invariant cannot reach through `self`.
+        fn next_match_contracted(&mut self) -> Option<(usize, usize)> {
+            let entry_finger = self.finger;
+            #[safety::loop_invariant(entry_finger <= self.finger
+                && self.finger <= self.finger_back
+                && self.finger_back <= self.haystack.len()
+                && self.utf8_size() >= 1
+                && self.utf8_size() <= 4)]
+            loop {
+                // get the haystack after the last character found
+                let bytes = self.haystack.as_bytes().get(self.finger..self.finger_back)?;
+                // the last byte of the utf8 encoded needle
+                // SAFETY: we have an invariant that `utf8_size < 5`
+                let last_byte = unsafe { *self.utf8_encoded.get_unchecked(self.utf8_size() - 1) };
+                if let Some(index) = memchr::memchr(last_byte, bytes) {
+                    // The new finger is the index of the byte we found,
+                    // plus one, since we memchr'd for the last byte of the character.
+                    //
+                    // Note that this doesn't always give us a finger on a UTF8 boundary.
+                    // If we *didn't* find our character
+                    // we may have indexed to the non-last byte of a 3-byte or 4-byte character.
+                    // We can't just skip to the next valid starting byte because a character like
+                    // ꁁ (U+A041 YI SYLLABLE PA), utf-8 `EA 81 81` will have us always find
+                    // the second byte when searching for the third.
+                    //
+                    // However, this is totally okay. While we have the invariant that
+                    // self.finger is on a UTF8 boundary, this invariant is not relied upon
+                    // within this method (it is relied upon in CharSearcher::next()).
+                    //
+                    // We only exit this method when we reach the end of the string, or if we
+                    // find something. When we find something the `finger` will be set
+                    // to a UTF8 boundary.
+                    self.finger += index + 1;
+                    if self.finger >= self.utf8_size() {
+                        let found_char = self.finger - self.utf8_size();
+                        if let Some(slice) = self.haystack.as_bytes().get(found_char..self.finger) {
+                            if slice == &self.utf8_encoded[0..self.utf8_size()] {
+                                return Some((found_char, self.finger));
+                            }
+                        }
+                    }
+                } else {
+                    // found nothing, exit
+                    self.finger = self.finger_back;
+                    return None;
+                }
+            }
+        }
+
+        /// `CharSearcher::next_match_back`'s loop under an invariant. The
+        /// entry binding is the back finger here, and the invariant holds
+        /// it as the value that cursor only moves down from. Every line
+        /// below the invariant is the shipped body's, at one more level of
+        /// indentation, except the slice binding and the returned tuple,
+        /// which the extra indentation pushes past the line width.
+        fn next_match_back_contracted(&mut self) -> Option<(usize, usize)> {
+            let haystack = self.haystack.as_bytes();
+            let entry_back = self.finger_back;
+            #[safety::loop_invariant(self.finger_back <= entry_back
+                && self.finger <= self.finger_back
+                && self.finger_back <= haystack.len()
+                && self.utf8_size() >= 1
+                && self.utf8_size() <= 4)]
+            loop {
+                // get the haystack up to but not including the last character searched
+                let bytes = haystack.get(self.finger..self.finger_back)?;
+                // the last byte of the utf8 encoded needle
+                // SAFETY: we have an invariant that `utf8_size < 5`
+                let last_byte = unsafe { *self.utf8_encoded.get_unchecked(self.utf8_size() - 1) };
+                if let Some(index) = memchr::memrchr(last_byte, bytes) {
+                    // we searched a slice that was offset by self.finger,
+                    // add self.finger to recoup the original index
+                    let index = self.finger + index;
+                    // memrchr will return the index of the byte we wish to
+                    // find. In case of an ASCII character, this is indeed
+                    // were we wish our new finger to be ("after" the found
+                    // char in the paradigm of reverse iteration). For
+                    // multibyte chars we need to skip down by the number of more
+                    // bytes they have than ASCII
+                    let shift = self.utf8_size() - 1;
+                    if index >= shift {
+                        let found_char = index - shift;
+                        if let Some(slice) =
+                            haystack.get(found_char..(found_char + self.utf8_size()))
+                        {
+                            if slice == &self.utf8_encoded[0..self.utf8_size()] {
+                                // move finger to before the character found (i.e., at its start index)
+                                self.finger_back = found_char;
+                                return Some((
+                                    self.finger_back,
+                                    self.finger_back + self.utf8_size(),
+                                ));
+                            }
+                        }
+                    }
+                    // We can't use finger_back = index - size + 1 here. If we found the last char
+                    // of a different-sized character (or the middle byte of a different character)
+                    // we need to bump the finger_back down to `index`. This similarly makes
+                    // `finger_back` have the potential to no longer be on a boundary,
+                    // but this is OK since we only exit this function on a boundary
+                    // or when the haystack has been searched completely.
+                    //
+                    // Unlike next_match this does not
+                    // have the problem of repeated bytes in utf-8 because
+                    // we're searching for the last byte, and we can only have
+                    // found the last byte when searching in reverse.
+                    self.finger_back = index;
+                } else {
+                    self.finger_back = self.finger;
+                    // found nothing, exit
+                    return None;
+                }
+            }
+        }
+    }
+
+    /// Criteria 2 and 3 for `CharSearcher::next_match` over a haystack
+    /// whose length is not bounded. The loop is abstracted by its
+    /// invariant rather than unwound, which the shipped body carries no
+    /// attribute for, so the harness runs `next_match_contracted` in its
+    /// place. The two scans and the needle comparison are stood in for,
+    /// and the haystack's validity is stated at the one offset the proof
+    /// reads, the start of the range the method returned.
+    #[kani::proof]
+    #[kani::stub(CharSearcher::next_match, CharSearcher::next_match_contracted)]
+    #[kani::stub(crate::slice::memchr::memchr, standin_scan)]
+    #[kani::stub(<[u8] as crate::cmp::PartialEq<[u8]>>::eq, standin_slice_eq)]
+    pub fn verify_cs_next_match_unbounded() {
+        let haystack = unbounded_haystack();
+        let mut s = any_char_searcher(haystack);
+        let entry_state = s.clone();
+        let entry_finger = s.finger;
+        let entry_back = s.finger_back;
+        let width = s.utf8_size();
+        kani::cover(haystack.len() > 1000, "the haystack is longer than a thousand bytes");
+        match s.next_match() {
+            Some((a, b)) => {
+                assume_character_at(haystack, a);
+                assert_valid_range(haystack, a, b);
+                assert!(entry_finger <= a);
+                assert!(a < b);
+                assert!(b == s.finger);
+                assert!(b <= entry_back);
+                assert!(b - a == width);
+                kani::cover(true, "next_match found the needle");
+                kani::cover(width == 4, "a four byte needle matched");
+                kani::cover(a > 0, "a match was found past the front of the haystack");
+            }
+            None => {
+                assert!(s.finger == entry_back);
+                kani::cover(true, "next_match found nothing");
+            }
+        }
+        // The cursor this method does not write, and the rest of the state.
+        assert!(s.finger_back == entry_back);
+        assert_only_cursors_written(&s, &entry_state);
+        assert!(type_invariant_cs(&s));
+    }
+
+    /// Criteria 2 and 3 for `CharSearcher::next_match_back` over a
+    /// haystack whose length is not bounded, as
+    /// `verify_cs_next_match_unbounded`.
+    #[kani::proof]
+    #[kani::stub(CharSearcher::next_match_back, CharSearcher::next_match_back_contracted)]
+    #[kani::stub(crate::slice::memchr::memrchr, standin_scan)]
+    #[kani::stub(<[u8] as crate::cmp::PartialEq<[u8]>>::eq, standin_slice_eq)]
+    pub fn verify_cs_next_match_back_unbounded() {
+        let haystack = unbounded_haystack();
+        let mut s = any_char_searcher(haystack);
+        let entry_state = s.clone();
+        let entry_finger = s.finger;
+        let entry_back = s.finger_back;
+        let width = s.utf8_size();
+        kani::cover(haystack.len() > 1000, "the haystack is longer than a thousand bytes");
+        match s.next_match_back() {
+            Some((a, b)) => {
+                assume_character_at(haystack, a);
+                assert_valid_range(haystack, a, b);
+                assert!(a == s.finger_back);
+                assert!(a < b);
+                assert!(b - a == width);
+                assert!(b <= entry_back);
+                assert!(entry_finger <= a);
+                kani::cover(true, "next_match_back found the needle");
+                kani::cover(width == 4, "a four byte needle matched backwards");
+            }
+            None => {
+                assert!(s.finger_back == entry_finger);
+                kani::cover(true, "next_match_back found nothing");
+            }
+        }
+        // The cursor this method does not write, and the rest of the state.
+        assert!(s.finger == entry_finger);
+        assert_only_cursors_written(&s, &entry_state);
+        assert!(type_invariant_cs(&s));
+    }
+
+    /// Criterion 1, criteria 2 and 3 for one multi character searcher
+    /// type over a haystack whose length is not bounded: its creation and
+    /// its two single step methods, which the four wrapper types reach
+    /// through the same one line delegations the bounded harnesses drive.
+    ///
+    /// The call site names the type's name for the messages, the haystack
+    /// binding, the statements that build its pattern value, an expression
+    /// for an arbitrary `C`-satisfying state, an expression for a freshly
+    /// created searcher, the projection from the value a call site holds
+    /// to the wrapped `MultiCharEqSearcher`, the predicate the harness
+    /// holds a step to, and the three harness names. The names are written
+    /// out at every call site, so the verifier reports each harness under
+    /// the name it is claimed by.
+    macro_rules! unbounded_mces_harnesses {
+        (
+            searcher: $ty:literal,
+            haystack: $hay:ident,
+            pattern: { $($setup:tt)* },
+            state: $state:expr,
+            created: $created:expr,
+            wrapped: |$s:ident| $wrapped:expr,
+            accepts: |$c:ident| $accepts:expr,
+            into_searcher: $f_into:ident,
+            next: $f_next:ident,
+            next_back: $f_next_back:ident,
+        ) => {
+            #[doc = concat!(
+                "Criterion 1 for `", $ty,
+                "::into_searcher` over a haystack whose length is not bounded.",
+            )]
+            #[kani::proof]
+            #[kani::unwind(4)]
+            pub fn $f_into() {
+                let $hay = unbounded_haystack();
+                $($setup)*
+                let $s = $created;
+                let w = $wrapped;
+                assert!(type_invariant_mces(w));
+                assert!(mces_window(w) == (0, $hay.len()));
+                kani::cover(
+                    $hay.len() > 1000,
+                    concat!($ty, "::into_searcher took a haystack longer than a thousand bytes"),
+                );
+            }
+
+            #[doc = concat!(
+                "Criteria 2 and 3 for `", $ty,
+                "::next` over a haystack whose length is not bounded, and ",
+                "the step's own discrimination, per `step_char`.",
+            )]
+            #[kani::proof]
+            #[kani::unwind(4)]
+            pub fn $f_next() {
+                let $hay = unbounded_haystack();
+                $($setup)*
+                let mut $s = $state;
+                assert!(type_invariant_mces($wrapped));
+                let front = mces_window($wrapped).0;
+                assume_character_at($hay, front);
+                match $s.next() {
+                    SearchStep::Match(a, b) => {
+                        assert_valid_range($hay, a, b);
+                        let $c = step_char($hay, a, b);
+                        assert!($accepts);
+                        kani::cover(true, concat!($ty, "::next returned Match"));
+                        kani::cover(
+                            b - a == 4,
+                            concat!($ty, "::next matched a four byte character"),
+                        );
+                        kani::cover(
+                            $hay.len() > 1000,
+                            concat!($ty, "::next matched in a haystack longer than a thousand bytes"),
+                        );
+                    }
+                    SearchStep::Reject(a, b) => {
+                        assert_valid_range($hay, a, b);
+                        let $c = step_char($hay, a, b);
+                        assert!(!($accepts));
+                        kani::cover(true, concat!($ty, "::next returned Reject"));
+                        kani::cover(
+                            b - a == 4,
+                            concat!($ty, "::next stepped over a four byte character"),
+                        );
+                        kani::cover(
+                            $hay.len() > 1000,
+                            concat!($ty, "::next stepped in a haystack longer than a thousand bytes"),
+                        );
+                    }
+                    SearchStep::Done => {
+                        kani::cover(true, concat!($ty, "::next returned Done"))
+                    }
+                }
+                assert!(type_invariant_mces($wrapped));
+            }
+
+            #[doc = concat!(
+                "Criteria 2 and 3 for `", $ty,
+                "::next_back` over a haystack whose length is not bounded.",
+            )]
+            #[kani::proof]
+            #[kani::unwind(4)]
+            pub fn $f_next_back() {
+                let $hay = unbounded_haystack();
+                $($setup)*
+                let mut $s = $state;
+                assert!(type_invariant_mces($wrapped));
+                let (front, back) = mces_window($wrapped);
+                assume_character_ends_at($hay, front, back);
+                match $s.next_back() {
+                    SearchStep::Match(a, b) | SearchStep::Reject(a, b) => {
+                        assert_valid_range($hay, a, b);
+                        kani::cover(true, concat!($ty, "::next_back returned Match or Reject"));
+                        kani::cover(
+                            b - a == 4,
+                            concat!($ty, "::next_back stepped over a four byte character"),
+                        );
+                        kani::cover(
+                            $hay.len() > 1000,
+                            concat!($ty, "::next_back stepped in a haystack longer than a thousand bytes"),
+                        );
+                    }
+                    SearchStep::Done => {
+                        kani::cover(true, concat!($ty, "::next_back returned Done"))
+                    }
+                }
+                assert!(type_invariant_mces($wrapped));
+            }
+        };
+    }
+
+    unbounded_mces_harnesses! {
+        searcher: "MultiCharEqSearcher",
+        haystack: haystack,
+        pattern: { let chars: [char; 2] = kani::any(); },
+        state: any_mces_for(haystack, chars),
+        created: MultiCharEqPattern(chars).into_searcher(haystack),
+        wrapped: |s| &s,
+        accepts: |c| chars.contains(&c),
+        into_searcher: verify_mces_into_searcher_unbounded,
+        next: verify_mces_next_unbounded,
+        next_back: verify_mces_next_back_unbounded,
+    }
+
+    unbounded_mces_harnesses! {
+        searcher: "CharArraySearcher",
+        haystack: haystack,
+        pattern: { let chars: [char; 2] = kani::any(); },
+        state: CharArraySearcher(any_mces_for(haystack, chars)),
+        created: chars.into_searcher(haystack),
+        wrapped: |s| &s.0,
+        accepts: |c| chars.contains(&c),
+        into_searcher: verify_ca_into_searcher_unbounded,
+        next: verify_ca_next_unbounded,
+        next_back: verify_ca_next_back_unbounded,
+    }
+
+    unbounded_mces_harnesses! {
+        searcher: "CharArrayRefSearcher",
+        haystack: haystack,
+        pattern: { let chars: [char; 2] = kani::any(); },
+        state: CharArrayRefSearcher(any_mces_for(haystack, &chars)),
+        created: (&chars).into_searcher(haystack),
+        wrapped: |s| &s.0,
+        accepts: |c| chars.contains(&c),
+        into_searcher: verify_car_into_searcher_unbounded,
+        next: verify_car_next_unbounded,
+        next_back: verify_car_next_back_unbounded,
+    }
+
+    unbounded_mces_harnesses! {
+        searcher: "CharSliceSearcher",
+        haystack: haystack,
+        pattern: {
+            let chars: [char; 2] = kani::any();
+            let n: usize = kani::any();
+            kani::assume(n <= 2);
+        },
+        state: CharSliceSearcher(any_mces_for(haystack, &chars[..n])),
+        created: (&chars[..n]).into_searcher(haystack),
+        wrapped: |s| &s.0,
+        accepts: |c| chars[..n].contains(&c),
+        into_searcher: verify_csl_into_searcher_unbounded,
+        next: verify_csl_next_unbounded,
+        next_back: verify_csl_next_back_unbounded,
+    }
+
+    unbounded_mces_harnesses! {
+        searcher: "CharPredicateSearcher",
+        haystack: haystack,
+        pattern: { let accept: char = kani::any(); },
+        state: CharPredicateSearcher(any_mces_for(haystack, move |c: char| c == accept)),
+        created: (move |c: char| c == accept).into_searcher(haystack),
+        wrapped: |s| &s.0,
+        accepts: |c| c == accept,
+        into_searcher: verify_cp_into_searcher_unbounded,
+        next: verify_cp_next_unbounded,
+        next_back: verify_cp_next_back_unbounded,
     }
 }
