@@ -2090,19 +2090,24 @@ pub mod verify {
     //      an arbitrary `C`-satisfying state — not just reachable ones —
     //      then run the real method and re-assert `C`).
     //
-    // Accepted limitation: bounded haystack length.
+    // Accepted limitation: bounded haystack length, for the harnesses of
+    // this section.
     //
     // The challenge asks for proofs over haystacks of arbitrary size.
-    // These proofs are bounded in exactly one dimension: the haystack is
-    // at most `HAYSTACK_BYTES` bytes long, and every harness that runs a
-    // search loop carries the matching `#[kani::unwind]` bound. Within
-    // that bound the proofs are exhaustive:
+    // The harnesses of this section are bounded in exactly one
+    // dimension: the haystack is at most `HAYSTACK_BYTES` bytes long,
+    // and every harness that unwinds a search loop carries the matching
+    // `#[kani::unwind]` bound. Within the bound the proofs of this
+    // section are exhaustive:
     //   - every haystack: contents and length are symbolic, so every
     //     valid UTF-8 string of at most HAYSTACK_BYTES bytes, with every
     //     combination of the four UTF-8 width classes that fits, is one
     //     symbolic input;
-    //   - every needle: an arbitrary `char` (`CharSearcher`) or
-    //     `[char; 2]` (`MultiCharEqSearcher` and the wrappers);
+    //   - every needle: an arbitrary `char` (`CharSearcher`), an arbitrary
+    //     `[char; 2]` (`MultiCharEqSearcher` and the array and array
+    //     reference wrappers), a slice of up to two arbitrary `char`s
+    //     (`CharSliceSearcher`), or a closure comparing against an
+    //     arbitrary `char` (`CharPredicateSearcher`);
     //   - every searcher state: the inductive-step harnesses start from
     //     an arbitrary `C`-satisfying state, a superset of the states any
     //     call sequence reaches, so they are unbounded in the number of
@@ -2129,7 +2134,7 @@ pub mod verify {
     // that is too small fails the unwinding assertion rather than
     // silently truncating the proof.
     //
-    // Why the bound is not lifted with loop contracts. Four of the loops
+    // Which loops the bound is still needed for. Four of the loops
     // under verification are the generic `Searcher`/`ReverseSearcher`
     // trait defaults (`next_match`, `next_reject`, `next_match_back`,
     // `next_reject_back`), which loop over `self.next()`/`next_back()`.
@@ -2179,15 +2184,15 @@ pub mod verify {
     // `#[kani::stub_verified]` rather than assume anything about them.
     // ==================================================================
 
-    /// Maximum haystack length in bytes — the one accepted bound of these
-    /// proofs (see the section comment). 5 fits a 4-byte (maximum-width)
+    /// Maximum haystack length in bytes for the harnesses of this section
+    /// (see the section comment). 5 fits a 4-byte (maximum-width)
     /// character plus a neighbour, so every UTF-8 width class and every
     /// arm of the search loops is reachable. Every loop under
-    /// verification advances a cursor by at least one byte per iteration,
-    /// so an unwind bound of `HAYSTACK_BYTES + 2` (the `#[kani::unwind]`
-    /// literals below are at least that) unwinds it completely: at most
-    /// HAYSTACK_BYTES + 1 iterations, plus one for the unwinding
-    /// assertion.
+    /// verification here advances a cursor by at least one byte per
+    /// iteration, so an unwind bound of `HAYSTACK_BYTES + 2` (the
+    /// `#[kani::unwind]` literals of this section are at least that)
+    /// unwinds it completely: at most HAYSTACK_BYTES + 1 iterations, plus
+    /// one for the unwinding assertion.
     const HAYSTACK_BYTES: usize = 5;
 
     /// An arbitrary UTF-8 string of 0..=N bytes written into a
@@ -2225,35 +2230,89 @@ pub mod verify {
     // of all functions in the slice module", which covers
     // `core::slice::memchr::{memchr,memrchr}`. Following the stub pattern
     // accepted in PR #544, these are *semantically identical
-    // implementations* of the first/last-occurrence contract — no
-    // nondeterminism, no `kani::assume` — replacing only the optimized
-    // word-at-a-time scan, which CBMC unwinds poorly. Each harness's
-    // unwind bound fully unwinds the linear scan, so the proofs remain
-    // exhaustive. They are applied per-harness, only where the real call
-    // graph reaches memchr/memrchr (`CharSearcher::next_match` /
-    // `next_match_back`).
+    // implementations* of the first/last-occurrence contract: no
+    // nondeterminism, no `kani::assume`, replacing only the optimized
+    // word-at-a-time scan, which CBMC unwinds poorly. They are applied
+    // per-harness, only where the real call graph reaches
+    // memchr/memrchr (`CharSearcher::next_match` / `next_match_back`).
+    //
+    // Both are written as a chain of comparisons rather than as a scan
+    // loop. A scan loop has a cursor the model checker writes, and where
+    // the caller's own loop carries a contract that cursor is reported
+    // as a write the contract does not cover, because the callee's
+    // locals are linked in after the write set is inferred. The chain
+    // covers every index a `HAYSTACK_BYTES` byte haystack has, and a
+    // longer slice is a failing assertion rather than a silent hole.
     // ------------------------------------------------------------------
 
     fn stub_memchr(x: u8, text: &[u8]) -> Option<usize> {
-        let mut i = 0;
-        while i < text.len() {
-            if text[i] == x {
-                return Some(i);
-            }
-            i += 1;
+        let n = text.len();
+        assert!(n <= HAYSTACK_BYTES);
+        if n > 0 && text[0] == x {
+            return Some(0);
+        }
+        if n > 1 && text[1] == x {
+            return Some(1);
+        }
+        if n > 2 && text[2] == x {
+            return Some(2);
+        }
+        if n > 3 && text[3] == x {
+            return Some(3);
+        }
+        if n > 4 && text[4] == x {
+            return Some(4);
         }
         None
     }
 
     fn stub_memrchr(x: u8, text: &[u8]) -> Option<usize> {
-        let mut i = text.len();
-        while i > 0 {
-            i -= 1;
-            if text[i] == x {
-                return Some(i);
-            }
+        let n = text.len();
+        assert!(n <= HAYSTACK_BYTES);
+        if n > 4 && text[4] == x {
+            return Some(4);
+        }
+        if n > 3 && text[3] == x {
+            return Some(3);
+        }
+        if n > 2 && text[2] == x {
+            return Some(2);
+        }
+        if n > 1 && text[1] == x {
+            return Some(1);
+        }
+        if n > 0 && text[0] == x {
+            return Some(0);
         }
         None
+    }
+
+    /// Stands in for the `PartialEq` comparison of two byte slices, which
+    /// lowers to the model checker's own comparison model. That model's
+    /// loop is unwound to the length of the slices compared, and its
+    /// locals are linked in after a loop's write set is inferred, so a
+    /// comparison inside a loop that carries a contract fails the write
+    /// set check and a comparison over a symbolic length is unbounded.
+    ///
+    /// A `CharSearcher` compares against its needle encoding, which is at
+    /// most four bytes, so the comparison is written out at that width and
+    /// reaches no loop. The width is asserted rather than assumed, so a
+    /// caller comparing anything longer is a failing check and not a
+    /// silent hole.
+    ///
+    /// The slice `PartialEq` impl defines only `eq`, so a `!=` on byte
+    /// slices reaches it through the default `ne` and is stood in for as
+    /// well. Both bodies under verification here compare with `==`.
+    fn standin_slice_eq<T: crate::cmp::PartialEq<U>, U>(a: &[T], b: &[U]) -> bool {
+        if a.len() != b.len() {
+            return false;
+        }
+        let n = a.len();
+        assert!(n <= 4);
+        (n < 1 || a[0] == b[0])
+            && (n < 2 || a[1] == b[1])
+            && (n < 3 || a[2] == b[2])
+            && (n < 4 || a[3] == b[3])
     }
 
     // ------------------------------------------------------------------
@@ -2288,17 +2347,35 @@ pub mod verify {
     /// hypothesis for the step harnesses. This covers every
     /// `C`-satisfying state, a superset of the states reachable by call
     /// sequences from `into_searcher` (whose base case is
-    /// `verify_cs_into_searcher`).
+    /// `verify_cs_into_searcher`). The needle buffer starts symbolic and
+    /// `encode_utf8` writes only its first `utf8_size` bytes, so the bytes
+    /// above the encoding stay arbitrary, which is what `C` leaves free.
     pub fn any_char_searcher(haystack: &str) -> CharSearcher<'_> {
         let needle: char = kani::any();
-        let mut utf8_encoded = [0u8; 4];
+        let mut utf8_encoded: [u8; 4] = kani::any();
         let utf8_size = needle.encode_utf8(&mut utf8_encoded).len() as u8;
         let finger: usize = kani::any();
         let finger_back: usize = kani::any();
         kani::assume(finger <= finger_back && finger_back <= haystack.len());
+        kani::cover(true, "a finger pair finger <= finger_back <= haystack.len() exists");
         kani::assume(haystack.is_char_boundary(finger));
+        kani::cover(true, "the forward finger is also a char boundary");
         kani::assume(haystack.is_char_boundary(finger_back));
+        kani::cover(true, "the backward finger is also a char boundary");
         CharSearcher { haystack, finger, finger_back, needle, utf8_size, utf8_encoded }
+    }
+
+    /// Everything a match method must leave alone: the haystack it holds
+    /// and all three pieces of needle metadata. `C` pins `utf8_encoded`
+    /// only up to the needle's own width, and pins the haystack not at
+    /// all, so a write above that width or to the haystack reference is
+    /// invisible to `C` and visible here.
+    fn assert_only_cursors_written(s: &CharSearcher<'_>, entry: &CharSearcher<'_>) {
+        assert!(s.haystack.as_ptr() == entry.haystack.as_ptr());
+        assert!(s.haystack.len() == entry.haystack.len());
+        assert!(s.needle == entry.needle);
+        assert!(s.utf8_size == entry.utf8_size);
+        assert!(s.utf8_encoded == entry.utf8_encoded);
     }
 
     /// Criterion 2's safety property for a returned index pair.
@@ -2371,51 +2448,116 @@ pub mod verify {
         assert!(type_invariant_cs(&s));
     }
 
-    /// Contract proof for the real `CharSearcher::next_match` (the memchr
-    /// loop, with memchr replaced by the semantically identical
-    /// `stub_memchr`, see above) and criteria 2+3 for it: Kani assumes
-    /// the `#[requires]` (which `any_char_searcher` establishes anyway),
-    /// checks the `#[ensures]` and the write set on return, and the body
-    /// re-asserts the boundary property and `C`. Every loop iteration
-    /// advances `finger` by at least one byte, so the unwind bound fully
-    /// unwinds the search.
+    /// Contract proof for the real `CharSearcher::next_match` and
+    /// criteria 2 and 3 for it, over a haystack of at most
+    /// `HAYSTACK_BYTES` bytes. Two things are replaced in it: memchr by
+    /// the semantically identical `stub_memchr`, and the needle
+    /// comparison by `standin_slice_eq`, which computes the same answer
+    /// at the widths a needle has and asserts rather than models any
+    /// width above them. Every loop iteration advances `finger` by at
+    /// least one byte, so the unwind bound fully unwinds the search.
     #[kani::proof_for_contract(CharSearcher::next_match)]
     #[kani::unwind(7)]
     #[kani::stub(crate::slice::memchr::memchr, stub_memchr)]
+    #[kani::stub(<[u8] as crate::cmp::PartialEq<[u8]>>::eq, standin_slice_eq)]
     pub fn verify_cs_next_match() {
         let mut buf = [0u8; HAYSTACK_BYTES];
         let haystack = symbolic_str(&mut buf);
         let mut s = any_char_searcher(haystack);
+        let entry_state = s.clone();
+        let entry_finger = s.finger;
+        let entry_back = s.finger_back;
+        // Four of the five cases the section comment says a five byte
+        // haystack makes reachable, witnessed on the entry state that
+        // decides them, plus one the section comment does not list, a hit
+        // too near the front for the needle to fit before it. The needle
+        // running off the end of the search window has no witness here.
+        // `first_hit` is the position the scan's first `memchr` returns,
+        // so it is what the loop's first iteration branches on.
+        let width = s.utf8_size();
+        let last_byte = s.utf8_encoded[width - 1];
+        let (entry, stop) = (s.finger, s.finger_back);
+        let bytes = haystack.as_bytes();
+        let mut first_hit = stop;
+        let mut i = entry;
+        while i < stop {
+            if bytes[i] == last_byte && first_hit == stop {
+                first_hit = i;
+            }
+            i += 1;
+        }
+        kani::cover(width == 1, "a one byte needle");
+        kani::cover(width == 2, "a two byte needle");
+        kani::cover(width == 3, "a three byte needle");
+        kani::cover(width == 4, "a four byte needle");
+        kani::cover(
+            first_hit < stop && !haystack.is_char_boundary(first_hit + 1),
+            "the first hit is a continuation byte, leaving finger mid character",
+        );
+        kani::cover(
+            first_hit < stop && first_hit + 1 < width,
+            "the first hit is too near the start for the needle to fit",
+        );
         match s.next_match() {
             Some((a, b)) => {
                 assert_valid_range(haystack, a, b);
+                assert!(entry_finger <= a);
+                assert!(a < b);
+                assert!(b == s.finger);
+                assert!(b <= entry_back);
                 assert!(b - a == s.utf8_size());
                 kani::cover(true, "next_match found the needle");
+                kani::cover(
+                    first_hit + 1 < b,
+                    "a match reached after a hit that was not the needle's end",
+                );
             }
-            None => kani::cover(true, "next_match found nothing"),
+            None => {
+                assert!(s.finger == entry_back);
+                kani::cover(true, "next_match found nothing");
+            }
         }
+        // The cursor this method does not write, and the rest of the state.
+        assert!(s.finger_back == entry_back);
+        assert_only_cursors_written(&s, &entry_state);
         assert!(type_invariant_cs(&s));
     }
 
-    /// Contract proof for the real `CharSearcher::next_match_back` (the
-    /// memrchr loop, with memrchr replaced by the semantically identical
-    /// `stub_memrchr`) and criteria 2+3 for it, as `verify_cs_next_match`.
-    /// Every iteration decreases `finger_back` by at least one byte.
+    /// Contract proof for the real `CharSearcher::next_match_back` and
+    /// criteria 2 and 3 for it, over a haystack of at most
+    /// `HAYSTACK_BYTES` bytes, with memrchr replaced by the semantically
+    /// identical `stub_memrchr` and the needle comparison by
+    /// `standin_slice_eq`. Every iteration decreases `finger_back` by at
+    /// least one byte, so the unwind bound fully unwinds the search.
     #[kani::proof_for_contract(CharSearcher::next_match_back)]
-    #[kani::unwind(7)]
+    #[kani::unwind(16)]
     #[kani::stub(crate::slice::memchr::memrchr, stub_memrchr)]
+    #[kani::stub(<[u8] as crate::cmp::PartialEq<[u8]>>::eq, standin_slice_eq)]
     pub fn verify_cs_next_match_back() {
         let mut buf = [0u8; HAYSTACK_BYTES];
         let haystack = symbolic_str(&mut buf);
         let mut s = any_char_searcher(haystack);
+        let entry_state = s.clone();
+        let entry_finger = s.finger;
+        let entry_back = s.finger_back;
         match s.next_match_back() {
             Some((a, b)) => {
                 assert_valid_range(haystack, a, b);
+                assert!(a == s.finger_back);
+                assert!(a < b);
                 assert!(b - a == s.utf8_size());
+                assert!(b <= entry_back);
+                assert!(entry_finger <= a);
                 kani::cover(true, "next_match_back found the needle");
             }
-            None => kani::cover(true, "next_match_back found nothing"),
+            None => {
+                assert!(s.finger_back == entry_finger);
+                kani::cover(true, "next_match_back found nothing");
+            }
         }
+        // The cursor this method does not write, and the rest of the state.
+        assert!(s.finger == entry_finger);
+        assert_only_cursors_written(&s, &entry_state);
         assert!(type_invariant_cs(&s));
     }
 
@@ -2460,16 +2602,20 @@ pub mod verify {
         let haystack = symbolic_str(&mut buf);
         let needle: char = kani::any();
         let mut s = needle.into_searcher(haystack);
+        let mut steps = 0usize;
         loop {
             match s.next() {
                 SearchStep::Match(a, b) | SearchStep::Reject(a, b) => {
-                    assert_valid_range(haystack, a, b)
+                    assert_valid_range(haystack, a, b);
+                    steps += 1;
                 }
                 SearchStep::Done => break,
             }
             assert!(type_invariant_cs(&s));
         }
-        kani::cover(true, "searched the whole haystack");
+        // Counted, because a cover on `true` here is reached by the empty
+        // haystack, whose first `next` is already `Done`.
+        kani::cover(steps >= 2, "two or more steps ran before Done");
     }
 
     // ------------------------------------------------------------------
@@ -2493,134 +2639,70 @@ pub mod verify {
                 == s.haystack.as_ptr().addr() + front
     }
 
-    /// An arbitrary `C`-satisfying `MultiCharEqSearcher` state — the
-    /// induction hypothesis for the step harnesses. `char_eq.matches` is
-    /// a pure, safe predicate, so the safety argument is independent of
-    /// the concrete `MultiCharEq` instantiation; harnesses use
-    /// `[char; 2]`.
-    fn any_mces(haystack: &str) -> MultiCharEqSearcher<'_, [char; 2]> {
+    /// An arbitrary `C`-satisfying `MultiCharEqSearcher` state over a
+    /// supplied `MultiCharEq` instance, the induction hypothesis for the
+    /// step harnesses. A wrapper type's invariant is the wrapped
+    /// searcher's `C`, so the instance is a parameter and the rest of the
+    /// state is unconstrained beyond `C`.
+    fn any_mces_for<C: MultiCharEq>(haystack: &str, char_eq: C) -> MultiCharEqSearcher<'_, C> {
         let k: usize = kani::any();
         let j: usize = kani::any();
         kani::assume(k <= j && j <= haystack.len());
+        kani::cover(true, "a window k <= j <= haystack.len() exists");
         kani::assume(haystack.is_char_boundary(k));
+        kani::cover(true, "the window's start is also a char boundary");
         kani::assume(haystack.is_char_boundary(j));
-        // SAFETY: k <= j <= len and both are char boundaries (assumed
-        // above); get_unchecked avoids dragging the slice-error panic
-        // machinery into the CBMC formula.
+        kani::cover(true, "the window's end is also a char boundary");
+        // SAFETY: k <= j <= len and both are char boundaries, assumed
+        // above. get_unchecked keeps the slice-error panic path out of
+        // the CBMC formula.
         let sub = unsafe { haystack.get_unchecked(k..j) };
         let char_indices = crate::str::CharIndices { front_offset: k, iter: sub.chars() };
-        let char_eq: [char; 2] = kani::any();
         MultiCharEqSearcher { char_eq, haystack, char_indices }
     }
 
-    /// Criterion 1: `into_searcher` establishes `C` for
-    /// `MultiCharEqSearcher`.
-    #[kani::proof]
-    pub fn verify_mces_into_searcher() {
-        let mut buf = [0u8; HAYSTACK_BYTES];
-        let haystack = symbolic_str(&mut buf);
-        let chars: [char; 2] = kani::any();
-        let searcher = MultiCharEqPattern(chars).into_searcher(haystack);
-        assert!(type_invariant_mces(&searcher));
+    /// The haystack subrange a `MultiCharEqSearcher` has still to look
+    /// at, as a pair of byte offsets. A freshly created searcher views
+    /// the whole haystack, which the four wrapper `into_searcher`
+    /// harnesses and `verify_mces_into_searcher` assert.
+    fn mces_window<C: MultiCharEq>(s: &MultiCharEqSearcher<'_, C>) -> (usize, usize) {
+        let front = s.char_indices.front_offset;
+        (front, front + s.char_indices.iter.iter.len())
     }
 
-    /// Criteria 2+3 for the real `MultiCharEqSearcher::next`.
-    #[kani::proof]
-    pub fn verify_mces_next() {
-        let mut buf = [0u8; HAYSTACK_BYTES];
-        let haystack = symbolic_str(&mut buf);
-        let mut s = any_mces(haystack);
-        match s.next() {
-            SearchStep::Match(a, b) | SearchStep::Reject(a, b) => {
-                assert_valid_range(haystack, a, b);
-                kani::cover(true, "mces next returned Match or Reject");
+    /// The one character a step's returned range covers, and an assertion
+    /// that it covers exactly one. The callers below use it to check that
+    /// a `Match` range holds a character the pattern accepts and a
+    /// `Reject` range one it does not, against the harness's own copy of
+    /// the pattern rather than against the searcher's. Without that,
+    /// nothing in this file tells a searcher that accepts every character
+    /// from one that accepts the right ones: every index would still be a
+    /// boundary and every state would still satisfy `C`.
+    fn step_char(haystack: &str, a: usize, b: usize) -> char {
+        assert!(a < b, "a step's range is not empty");
+        // SAFETY: `a <= b <= haystack.len()` and both are char boundaries.
+        // Every caller checks this with `assert_valid_range` in the same
+        // arm, so a state that violates it is reported as an assertion
+        // failure rather than passing silently.
+        let mut it = unsafe { haystack.get_unchecked(a..b) }.chars();
+        match it.next() {
+            Some(c) => {
+                assert!(it.next().is_none(), "a step's range covers one character");
+                c
             }
-            SearchStep::Done => kani::cover(true, "mces next returned Done"),
+            None => panic!("a step's range covers at least one character"),
         }
-        assert!(type_invariant_mces(&s));
-    }
-
-    /// Criteria 2+3 for the real `MultiCharEqSearcher::next_back`.
-    #[kani::proof]
-    pub fn verify_mces_next_back() {
-        let mut buf = [0u8; HAYSTACK_BYTES];
-        let haystack = symbolic_str(&mut buf);
-        let mut s = any_mces(haystack);
-        match s.next_back() {
-            SearchStep::Match(a, b) | SearchStep::Reject(a, b) => {
-                assert_valid_range(haystack, a, b);
-                kani::cover(true, "mces next_back returned Match or Reject");
-            }
-            SearchStep::Done => kani::cover(true, "mces next_back returned Done"),
-        }
-        assert!(type_invariant_mces(&s));
-    }
-
-    /// Criteria 2+3 for the four trait defaults on `MultiCharEqSearcher`
-    /// (`next_match`, `next_reject`, `next_match_back`,
-    /// `next_reject_back`) — the real default loops over the real
-    /// `next`/`next_back`. Each iteration consumes at least one byte.
-    #[kani::proof]
-    #[kani::unwind(7)]
-    pub fn verify_mces_next_match() {
-        let mut buf = [0u8; HAYSTACK_BYTES];
-        let haystack = symbolic_str(&mut buf);
-        let mut s = any_mces(haystack);
-        if let Some((a, b)) = s.next_match() {
-            assert_valid_range(haystack, a, b);
-            kani::cover(true, "mces next_match returned a range");
-        }
-        assert!(type_invariant_mces(&s));
-    }
-
-    #[kani::proof]
-    #[kani::unwind(7)]
-    pub fn verify_mces_next_reject() {
-        let mut buf = [0u8; HAYSTACK_BYTES];
-        let haystack = symbolic_str(&mut buf);
-        let mut s = any_mces(haystack);
-        if let Some((a, b)) = s.next_reject() {
-            assert_valid_range(haystack, a, b);
-            kani::cover(true, "mces next_reject returned a range");
-        }
-        assert!(type_invariant_mces(&s));
-    }
-
-    #[kani::proof]
-    #[kani::unwind(7)]
-    pub fn verify_mces_next_match_back() {
-        let mut buf = [0u8; HAYSTACK_BYTES];
-        let haystack = symbolic_str(&mut buf);
-        let mut s = any_mces(haystack);
-        if let Some((a, b)) = s.next_match_back() {
-            assert_valid_range(haystack, a, b);
-            kani::cover(true, "mces next_match_back returned a range");
-        }
-        assert!(type_invariant_mces(&s));
-    }
-
-    #[kani::proof]
-    #[kani::unwind(7)]
-    pub fn verify_mces_next_reject_back() {
-        let mut buf = [0u8; HAYSTACK_BYTES];
-        let haystack = symbolic_str(&mut buf);
-        let mut s = any_mces(haystack);
-        if let Some((a, b)) = s.next_reject_back() {
-            assert_valid_range(haystack, a, b);
-            kani::cover(true, "mces next_reject_back returned a range");
-        }
-        assert!(type_invariant_mces(&s));
     }
 
     /// The four remaining challenge searcher types
     /// (`CharArraySearcher`, `CharArrayRefSearcher`, `CharSliceSearcher`,
     /// `CharPredicateSearcher`) are `pattern_methods!` newtype delegations
     /// to `MultiCharEqSearcher`, so their invariant is the wrapped
-    /// searcher's `C` and all six methods delegate to the code verified
-    /// above. These harnesses check the delegation itself end-to-end for
-    /// the array wrapper (the other three wrappers expand from the same
-    /// macro with a different `MultiCharEq` instance; `matches` is a pure
-    /// safe predicate in all four).
+    /// searcher's `C` and all six methods delegate to the same bodies the
+    /// `MultiCharEqSearcher` harnesses run. These two check the delegation
+    /// itself end to end for the array wrapper. The other three wrappers
+    /// expand from the same macro with a different `MultiCharEq` instance,
+    /// and `matches` is a pure safe predicate in all four.
     #[kani::proof]
     #[kani::unwind(7)]
     pub fn verify_char_array_searcher_delegation() {
@@ -2658,5 +2740,269 @@ pub mod verify {
             assert_valid_range(haystack, a, b);
         }
         assert!(type_invariant_mces(&s.0));
+    }
+
+    // ------------------------------------------------------------------
+    // One harness per enumerated function per searcher type
+    //
+    // `CharArraySearcher`, `CharArrayRefSearcher`, `CharSliceSearcher` and
+    // `CharPredicateSearcher` are newtypes around `MultiCharEqSearcher`,
+    // so the condition `C` for each of them is the wrapped searcher's `C`.
+    // Their `Searcher` and `ReverseSearcher` methods delegate through
+    // `searcher_methods!` and their `into_searcher` through
+    // `pattern_methods!`. The two combined harnesses above drive the array
+    // wrapper end to end from creation. The harnesses below give every
+    // function the challenge enumerates, for `MultiCharEqSearcher` and
+    // for every one of the four wrapper types, a harness of its own. The
+    // challenge's own list spells the last of the six `next_back_reject`,
+    // which is the method Rust names `next_reject_back`.
+    //
+    // Each step harness starts from an arbitrary `C`-satisfying wrapped
+    // state rather than from a freshly created searcher, which is what
+    // criterion 3 quantifies over: the state before the call is any state
+    // satisfying `C`, a superset of the states reachable by any sequence
+    // of calls from `into_searcher`, whose own base case is the
+    // `into_searcher` harness of the same type.
+    //
+    // What is fixed in each instantiation. `MultiCharEqSearcher<'a, C>`,
+    // `CharArraySearcher<'a, N>` and `CharArrayRefSearcher<'a, 'b, N>`
+    // are verified at `[char; 2]` and `N == 2`, `CharSliceSearcher<'a,
+    // 'b>` at a slice of symbolic length up to two, and
+    // `CharPredicateSearcher<'a, F>` at a closure comparing against a
+    // symbolic `char`. The array, array reference and slice instances of
+    // `MultiCharEq::matches` are `contains`, and the predicate instance is
+    // the harness's own closure, so which characters a step accepts is
+    // decided by a pure comparison in all four.
+    //
+    // Bounds. `HAYSTACK_BYTES` and the `#[kani::unwind]` literals are the
+    // ones the section comment at the top of this module derives.
+    // ------------------------------------------------------------------
+
+    /// Every enumerated function of one searcher type, one harness each.
+    ///
+    /// The call site names the type's name for the messages, the haystack
+    /// binding, the statements that build its pattern value, an expression
+    /// for an arbitrary `C`-satisfying state, an expression for a freshly
+    /// created searcher, the projection from the value a call site holds
+    /// to the wrapped `MultiCharEqSearcher`, the predicate the harness
+    /// holds a step to, and the seven harness names. The names are written
+    /// out at every call site, so the verifier reports each harness under
+    /// the name it is claimed by.
+    macro_rules! wrapper_harnesses {
+        (
+            @option $ty:literal, $hay:ident, { $($setup:tt)* }, $state:expr,
+            |$s:ident| $wrapped:expr, $f:ident, $m:ident
+        ) => {
+            #[doc = concat!("Criteria 2 and 3 for `", $ty, "::", stringify!($m), "`.")]
+            #[kani::proof]
+            #[kani::unwind(7)]
+            pub fn $f() {
+                let mut buf = [0u8; HAYSTACK_BYTES];
+                let $hay = symbolic_str(&mut buf);
+                $($setup)*
+                let mut $s = $state;
+                assert!(type_invariant_mces($wrapped));
+                match $s.$m() {
+                    Some((a, b)) => {
+                        assert_valid_range($hay, a, b);
+                        kani::cover(
+                            true,
+                            concat!($ty, "::", stringify!($m), " returned a range"),
+                        );
+                    }
+                    None => kani::cover(
+                        true,
+                        concat!($ty, "::", stringify!($m), " returned nothing"),
+                    ),
+                }
+                assert!(type_invariant_mces($wrapped));
+            }
+        };
+        (
+            searcher: $ty:literal,
+            haystack: $hay:ident,
+            pattern: { $($setup:tt)* },
+            state: $state:expr,
+            created: $created:expr,
+            wrapped: |$s:ident| $wrapped:expr,
+            accepts: |$c:ident| $accepts:expr,
+            into_searcher: $f_into:ident,
+            next: $f_next:ident,
+            next_back: $f_next_back:ident,
+            next_match: $f_next_match:ident,
+            next_match_back: $f_next_match_back:ident,
+            next_reject: $f_next_reject:ident,
+            next_reject_back: $f_next_reject_back:ident,
+        ) => {
+            #[doc = concat!("Criterion 1: `", $ty, "::into_searcher` establishes `C`.")]
+            #[kani::proof]
+            pub fn $f_into() {
+                let mut buf = [0u8; HAYSTACK_BYTES];
+                let $hay = symbolic_str(&mut buf);
+                $($setup)*
+                let $s = $created;
+                assert!(type_invariant_mces($wrapped));
+                assert!(mces_window($wrapped) == (0, $hay.len()));
+            }
+
+            #[doc = concat!(
+                "Criteria 2 and 3 for `", $ty,
+                "::next`, and the step's own discrimination, per `step_char`.",
+            )]
+            #[kani::proof]
+            #[kani::unwind(7)]
+            pub fn $f_next() {
+                let mut buf = [0u8; HAYSTACK_BYTES];
+                let $hay = symbolic_str(&mut buf);
+                $($setup)*
+                let mut $s = $state;
+                assert!(type_invariant_mces($wrapped));
+                match $s.next() {
+                    SearchStep::Match(a, b) => {
+                        assert_valid_range($hay, a, b);
+                        let $c = step_char($hay, a, b);
+                        assert!($accepts);
+                        kani::cover(true, concat!($ty, "::next returned Match"));
+                    }
+                    SearchStep::Reject(a, b) => {
+                        assert_valid_range($hay, a, b);
+                        let $c = step_char($hay, a, b);
+                        assert!(!($accepts));
+                        kani::cover(true, concat!($ty, "::next returned Reject"));
+                    }
+                    SearchStep::Done => {
+                        kani::cover(true, concat!($ty, "::next returned Done"))
+                    }
+                }
+                assert!(type_invariant_mces($wrapped));
+            }
+
+            #[doc = concat!("Criteria 2 and 3 for `", $ty, "::next_back`.")]
+            #[kani::proof]
+            #[kani::unwind(7)]
+            pub fn $f_next_back() {
+                let mut buf = [0u8; HAYSTACK_BYTES];
+                let $hay = symbolic_str(&mut buf);
+                $($setup)*
+                let mut $s = $state;
+                assert!(type_invariant_mces($wrapped));
+                match $s.next_back() {
+                    SearchStep::Match(a, b) | SearchStep::Reject(a, b) => {
+                        assert_valid_range($hay, a, b);
+                        kani::cover(true, concat!($ty, "::next_back returned Match or Reject"));
+                    }
+                    SearchStep::Done => {
+                        kani::cover(true, concat!($ty, "::next_back returned Done"))
+                    }
+                }
+                assert!(type_invariant_mces($wrapped));
+            }
+
+            wrapper_harnesses!(
+                @option $ty, $hay, { $($setup)* }, $state, |$s| $wrapped,
+                $f_next_match, next_match
+            );
+            wrapper_harnesses!(
+                @option $ty, $hay, { $($setup)* }, $state, |$s| $wrapped,
+                $f_next_match_back, next_match_back
+            );
+            wrapper_harnesses!(
+                @option $ty, $hay, { $($setup)* }, $state, |$s| $wrapped,
+                $f_next_reject, next_reject
+            );
+            wrapper_harnesses!(
+                @option $ty, $hay, { $($setup)* }, $state, |$s| $wrapped,
+                $f_next_reject_back, next_reject_back
+            );
+        };
+    }
+
+    wrapper_harnesses! {
+        searcher: "MultiCharEqSearcher",
+        haystack: haystack,
+        pattern: { let chars: [char; 2] = kani::any(); },
+        state: any_mces_for(haystack, chars),
+        created: MultiCharEqPattern(chars).into_searcher(haystack),
+        wrapped: |s| &s,
+        accepts: |c| chars.contains(&c),
+        into_searcher: verify_mces_into_searcher,
+        next: verify_mces_next,
+        next_back: verify_mces_next_back,
+        next_match: verify_mces_next_match,
+        next_match_back: verify_mces_next_match_back,
+        next_reject: verify_mces_next_reject,
+        next_reject_back: verify_mces_next_reject_back,
+    }
+
+    wrapper_harnesses! {
+        searcher: "CharArraySearcher",
+        haystack: haystack,
+        pattern: { let chars: [char; 2] = kani::any(); },
+        state: CharArraySearcher(any_mces_for(haystack, chars)),
+        created: chars.into_searcher(haystack),
+        wrapped: |s| &s.0,
+        accepts: |c| chars.contains(&c),
+        into_searcher: verify_ca_into_searcher,
+        next: verify_ca_next,
+        next_back: verify_ca_next_back,
+        next_match: verify_ca_next_match,
+        next_match_back: verify_ca_next_match_back,
+        next_reject: verify_ca_next_reject,
+        next_reject_back: verify_ca_next_reject_back,
+    }
+
+    wrapper_harnesses! {
+        searcher: "CharArrayRefSearcher",
+        haystack: haystack,
+        pattern: { let chars: [char; 2] = kani::any(); },
+        state: CharArrayRefSearcher(any_mces_for(haystack, &chars)),
+        created: (&chars).into_searcher(haystack),
+        wrapped: |s| &s.0,
+        accepts: |c| chars.contains(&c),
+        into_searcher: verify_car_into_searcher,
+        next: verify_car_next,
+        next_back: verify_car_next_back,
+        next_match: verify_car_next_match,
+        next_match_back: verify_car_next_match_back,
+        next_reject: verify_car_next_reject,
+        next_reject_back: verify_car_next_reject_back,
+    }
+
+    wrapper_harnesses! {
+        searcher: "CharSliceSearcher",
+        haystack: haystack,
+        pattern: {
+            let chars: [char; 2] = kani::any();
+            let n: usize = kani::any();
+            kani::assume(n <= 2);
+        },
+        state: CharSliceSearcher(any_mces_for(haystack, &chars[..n])),
+        created: (&chars[..n]).into_searcher(haystack),
+        wrapped: |s| &s.0,
+        accepts: |c| chars[..n].contains(&c),
+        into_searcher: verify_csl_into_searcher,
+        next: verify_csl_next,
+        next_back: verify_csl_next_back,
+        next_match: verify_csl_next_match,
+        next_match_back: verify_csl_next_match_back,
+        next_reject: verify_csl_next_reject,
+        next_reject_back: verify_csl_next_reject_back,
+    }
+
+    wrapper_harnesses! {
+        searcher: "CharPredicateSearcher",
+        haystack: haystack,
+        pattern: { let accept: char = kani::any(); },
+        state: CharPredicateSearcher(any_mces_for(haystack, move |c: char| c == accept)),
+        created: (move |c: char| c == accept).into_searcher(haystack),
+        wrapped: |s| &s.0,
+        accepts: |c| c == accept,
+        into_searcher: verify_cp_into_searcher,
+        next: verify_cp_next,
+        next_back: verify_cp_next_back,
+        next_match: verify_cp_next_match,
+        next_match_back: verify_cp_next_match_back,
+        next_reject: verify_cp_next_reject,
+        next_reject_back: verify_cp_next_reject_back,
     }
 }
