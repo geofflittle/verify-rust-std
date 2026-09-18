@@ -39,8 +39,7 @@
 )]
 
 #[cfg(all(target_arch = "x86_64", any(kani, target_feature = "sse2")))]
-use safety::loop_invariant;
-use safety::{ensures, requires};
+use safety::{loop_invariant, requires};
 
 use crate::cmp::Ordering;
 use crate::convert::TryInto as _;
@@ -435,30 +434,6 @@ unsafe impl<'a> Searcher<'a> for CharSearcher<'a> {
         }
     }
     #[inline]
-    // Kani contract (a runtime no-op). `requires` restates the safety
-    // invariant documented on `CharSearcher`: both fingers are in-bounds
-    // char boundaries of the haystack (`into_searcher` establishes it and
-    // every method preserves it; see `verify`). `ensures` restates the
-    // `Searcher` guarantee this method gives its callers: a returned
-    // range is a needle-width range on char boundaries, at or after the
-    // finger on entry and within `finger_back`, and `finger` is left at
-    // its end; `None` leaves `finger` at `finger_back`. Only `finger` is
-    // written. Checked against this body by `verify::verify_cs_next_match`.
-    #[requires(self.finger <= self.finger_back
-        && self.finger_back <= self.haystack.len()
-        && self.haystack.is_char_boundary(self.finger)
-        && self.haystack.is_char_boundary(self.finger_back))]
-    #[ensures(|result| match *result {
-        Some((a, b)) => old(self.finger) <= a
-            && a < b
-            && b == self.finger
-            && b <= self.finger_back
-            && b - a == self.utf8_size()
-            && self.haystack.is_char_boundary(a)
-            && self.haystack.is_char_boundary(b),
-        None => self.finger == self.finger_back,
-    })]
-    #[cfg_attr(kani, kani::modifies(&self.finger))]
     fn next_match(&mut self) -> Option<(usize, usize)> {
         loop {
             // get the haystack after the last character found
@@ -526,26 +501,6 @@ unsafe impl<'a> ReverseSearcher<'a> for CharSearcher<'a> {
         }
     }
     #[inline]
-    // Kani contract (a runtime no-op); see `next_match`. A returned range
-    // is a needle-width range on char boundaries, at or before the
-    // `finger_back` on entry and at or after `finger`, and `finger_back`
-    // is left at its start; `None` leaves `finger_back` at `finger`. Only
-    // `finger_back` is written. Checked by `verify::verify_cs_next_match_back`.
-    #[requires(self.finger <= self.finger_back
-        && self.finger_back <= self.haystack.len()
-        && self.haystack.is_char_boundary(self.finger)
-        && self.haystack.is_char_boundary(self.finger_back))]
-    #[ensures(|result| match *result {
-        Some((a, b)) => a == self.finger_back
-            && a < b
-            && b - a == self.utf8_size()
-            && b <= old(self.finger_back)
-            && self.finger <= a
-            && self.haystack.is_char_boundary(a)
-            && self.haystack.is_char_boundary(b),
-        None => self.finger_back == self.finger,
-    })]
-    #[cfg_attr(kani, kani::modifies(&self.finger_back))]
     fn next_match_back(&mut self) -> Option<(usize, usize)> {
         let haystack = self.haystack.as_bytes();
         loop {
@@ -2147,41 +2102,21 @@ pub mod verify {
     // re-establishes `C`) together with the bounded end-to-end harnesses
     // that run the real default bodies. The two remaining loops,
     // `CharSearcher::next_match`/`next_match_back`, are unwound within
-    // the same bound. Lifting it with a `#[safety::loop_invariant]` on
-    // those two loops was tried with the pinned Kani (branch
-    // `c20-loop-contracts-experiment` on the author's fork): with the
-    // invariant `finger <= finger_back && finger_back <= haystack.len()`,
-    // a symbolic-length haystack over a 16-byte backing array, and
-    // loop-free first/last-occurrence specifications of memchr/memrchr,
-    // every boundary assertion, the loop invariant and `C` verify in
-    // about 10 s per direction -- but the proofs cannot be merged: the
-    // slice comparison `slice == &self.utf8_encoded[..]` lowers to
-    // CBMC's builtin `memcmp`, whose internal locals are linked in after
-    // Kani's loop-modifies inference and so fail the loop-contract
-    // assigns check (four spurious "is assignable" failures per harness,
-    // nothing else). The comparison cannot be stubbed around it: the
-    // pinned Kani rejects a stub of the `compare_bytes` intrinsic
-    // ("invalid stub: function does not have a body, but is not an
-    // extern function") and cannot name the blanket `PartialEq` impl for
-    // `[u8]` (`<[u8] as crate::cmp::PartialEq<[u8]>>::eq`: "unable to
-    // find implementation of associated function `cmp::PartialEq::eq`
-    // for [u8]"), and an explicit `kani::loop_modifies` clause fails on
-    // the loop-body locals Kani hoists. That is a tool limitation to
-    // report upstream; the bounded proofs here are the shipped evidence.
+    // the same bound.
     //
-    // Contracts. `CharSearcher::next_match` and `next_match_back` carry
-    // their `Searcher` contract as `#[requires]`/`#[ensures]` attributes
-    // (runtime no-ops): the precondition is `C`, and the postcondition
-    // is the guarantee callers rely on -- a returned range is a
-    // needle-width range on char boundaries, at or after the finger on
-    // entry (at or before the `finger_back` on entry), and that finger
-    // is left at the range's end (start); `None` leaves the two fingers
-    // equal; nothing but that finger is written. `verify_cs_next_match`
-    // and `verify_cs_next_match_back` are the `#[kani::proof_for_contract]`
-    // harnesses that check the contract against the real bodies (within
-    // the bound above). This is what lets the `str` iterators (Challenge
-    // 22, `str::iter::verify`) compose with the searchers through
-    // `#[kani::stub_verified]` rather than assume anything about them.
+    // Nothing outside this module changes. `pattern.rs` outside
+    // `pub mod verify` is byte identical to `main`, so a harness anywhere
+    // in the repository sees the searcher bodies it saw before, and what
+    // the two match harnesses here check on exit they check by asserting
+    // it rather than by a contract on the shipped method.
+    //
+    // What a harness running either match body has to attach. The slice
+    // comparison `slice == &self.utf8_encoded[..]` lowers to the model
+    // checker's own `memcmp`, whose loop is unwound to the length
+    // compared. A harness over a bounded haystack carries an unwind bound
+    // that covers it, or attaches `standin_slice_eq` to
+    // `<[u8] as crate::cmp::PartialEq<[u8]>>::eq`, which is what the two
+    // here do.
     // ==================================================================
 
     /// Maximum haystack length in bytes for the harnesses of this section
@@ -2448,15 +2383,14 @@ pub mod verify {
         assert!(type_invariant_cs(&s));
     }
 
-    /// Contract proof for the real `CharSearcher::next_match` and
-    /// criteria 2 and 3 for it, over a haystack of at most
-    /// `HAYSTACK_BYTES` bytes. Two things are replaced in it: memchr by
-    /// the semantically identical `stub_memchr`, and the needle
-    /// comparison by `standin_slice_eq`, which computes the same answer
-    /// at the widths a needle has and asserts rather than models any
-    /// width above them. Every loop iteration advances `finger` by at
+    /// Criteria 2 and 3 for the real `CharSearcher::next_match` over a
+    /// haystack of at most `HAYSTACK_BYTES` bytes. Two things are replaced
+    /// in it: memchr by the semantically identical `stub_memchr`, and the
+    /// needle comparison by `standin_slice_eq`, which computes the same
+    /// answer at the widths a needle has and asserts rather than models
+    /// any width above them. Every loop iteration advances `finger` by at
     /// least one byte, so the unwind bound fully unwinds the search.
-    #[kani::proof_for_contract(CharSearcher::next_match)]
+    #[kani::proof]
     #[kani::unwind(7)]
     #[kani::stub(crate::slice::memchr::memchr, stub_memchr)]
     #[kani::stub(<[u8] as crate::cmp::PartialEq<[u8]>>::eq, standin_slice_eq)]
@@ -2523,13 +2457,13 @@ pub mod verify {
         assert!(type_invariant_cs(&s));
     }
 
-    /// Contract proof for the real `CharSearcher::next_match_back` and
-    /// criteria 2 and 3 for it, over a haystack of at most
-    /// `HAYSTACK_BYTES` bytes, with memrchr replaced by the semantically
-    /// identical `stub_memrchr` and the needle comparison by
-    /// `standin_slice_eq`. Every iteration decreases `finger_back` by at
-    /// least one byte, so the unwind bound fully unwinds the search.
-    #[kani::proof_for_contract(CharSearcher::next_match_back)]
+    /// Criteria 2 and 3 for the real `CharSearcher::next_match_back` over
+    /// a haystack of at most `HAYSTACK_BYTES` bytes, with memrchr replaced
+    /// by the semantically identical `stub_memrchr` and the needle
+    /// comparison by `standin_slice_eq`. Every iteration decreases
+    /// `finger_back` by at least one byte, so the unwind bound fully
+    /// unwinds the search.
+    #[kani::proof]
     #[kani::unwind(16)]
     #[kani::stub(crate::slice::memchr::memrchr, stub_memrchr)]
     #[kani::stub(<[u8] as crate::cmp::PartialEq<[u8]>>::eq, standin_slice_eq)]
