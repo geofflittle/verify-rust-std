@@ -252,7 +252,7 @@ pub unsafe trait Searcher<'a> {
     fn next_match(&mut self) -> Option<(usize, usize)> {
         #[allow(unused_assignments)]
         let mut step = SearchStep::Done;
-        #[safety::loop_invariant(step_inv::fwd(self, &on_entry(step_inv::snap(self))))]
+        #[safety::loop_invariant(step_inv::fwd(self, &on_entry(step_inv::snap(self)), false))]
         #[cfg_attr(kani, kani::loop_modifies(step_inv::w1(self), step_inv::w2(self), &step))]
         loop {
             step = self.next();
@@ -273,7 +273,7 @@ pub unsafe trait Searcher<'a> {
     fn next_reject(&mut self) -> Option<(usize, usize)> {
         #[allow(unused_assignments)]
         let mut step = SearchStep::Done;
-        #[safety::loop_invariant(step_inv::fwd(self, &on_entry(step_inv::snap(self))))]
+        #[safety::loop_invariant(step_inv::fwd(self, &on_entry(step_inv::snap(self)), true))]
         #[cfg_attr(kani, kani::loop_modifies(step_inv::w1(self), step_inv::w2(self), &step))]
         loop {
             step = self.next();
@@ -293,11 +293,12 @@ pub(crate) mod step_inv {
 
     pub(crate) type Snap = (*const u8, [usize; 6]);
 
-    /// A haystack offset a harness names before the call, at which the invariant states that a
-    /// character the loop has already passed is the needle.
+    /// A haystack offset a harness names before the call, at which the invariant states the verdict
+    /// of a character the loop has already passed.
     pub(crate) static mut WITNESS: usize = usize::MAX;
 
-    /// Whether the pattern accepts the character ending at `WITNESS`, as the harness decodes it.
+    /// Whether the pattern accepts the character the harness names at `WITNESS`, as the harness
+    /// decodes it.
     pub(crate) static mut WITNESS_ACCEPTED: bool = false;
 
     /// The width of the character ending at `WITNESS`, as the harness decodes it.
@@ -305,7 +306,7 @@ pub(crate) mod step_inv {
 
     pub(crate) trait StepInv {
         fn snap(&self) -> Snap;
-        fn fwd(&self, e: &Snap) -> bool;
+        fn fwd(&self, e: &Snap, pv: bool) -> bool;
         fn bwd(&self, e: &Snap, pv: bool) -> bool;
         fn w1(&self) -> *const [u8];
         fn w2(&self) -> *const [u8];
@@ -315,7 +316,7 @@ pub(crate) mod step_inv {
         default fn snap(&self) -> Snap {
             (crate::ptr::null(), [0; 6])
         }
-        default fn fwd(&self, _e: &Snap) -> bool {
+        default fn fwd(&self, _e: &Snap, _pv: bool) -> bool {
             true
         }
         default fn bwd(&self, _e: &Snap, _pv: bool) -> bool {
@@ -349,7 +350,7 @@ pub(crate) mod step_inv {
                 ],
             )
         }
-        fn fwd(&self, e: &Snap) -> bool {
+        fn fwd(&self, e: &Snap, _pv: bool) -> bool {
             let bytes: &[u8] = unsafe { crate::mem::transmute(self.haystack) };
             let len = bytes.len();
             let p = self.haystack as *const str as *const u8;
@@ -553,7 +554,7 @@ pub(crate) mod step_inv {
                 [self.haystack.len(), front, front + self.char_indices.iter.iter.len(), 0, 0, 0],
             )
         }
-        fn fwd(&self, e: &Snap) -> bool {
+        fn fwd(&self, e: &Snap, pv: bool) -> bool {
             let bytes: &[u8] = unsafe { crate::mem::transmute(self.haystack) };
             let len = bytes.len();
             let p = self.haystack as *const str as *const u8;
@@ -571,6 +572,15 @@ pub(crate) mod step_inv {
             unsafe { self.char_indices.iter.iter.kani_set_cursor([lo, hi]) };
             if !(f == 0 || f == len || (bytes[f] as i8) >= -0x40) {
                 return false;
+            }
+            let k = unsafe { WITNESS };
+            if e.1[1] <= k && k < f && (k == 0 || (bytes[k] as i8) >= -0x40) {
+                if !(char_at_ok(bytes, k)
+                    && k + width(bytes[k]) <= f
+                    && unsafe { WITNESS_ACCEPTED } == pv)
+                {
+                    return false;
+                }
             }
             if f < end {
                 kani::assume(char_at_ok(bytes, f));
@@ -628,8 +638,8 @@ pub(crate) mod step_inv {
     pub(crate) fn snap<T: ?Sized>(s: &T) -> Snap {
         s.snap()
     }
-    pub(crate) fn fwd<T: ?Sized>(s: &T, e: &Snap) -> bool {
-        s.fwd(e)
+    pub(crate) fn fwd<T: ?Sized>(s: &T, e: &Snap, pv: bool) -> bool {
+        s.fwd(e, pv)
     }
     pub(crate) fn bwd<T: ?Sized>(s: &T, e: &Snap, pv: bool) -> bool {
         s.bwd(e, pv)
@@ -3031,6 +3041,7 @@ pub mod verify {
         let haystack = symbolic_str(&mut buf);
         let chars: [char; 2] = kani::any();
         let mut s = chars.into_searcher(haystack);
+        unsafe { super::step_inv::WITNESS = usize::MAX };
         assert!(type_invariant_mces(&s.0));
         match s.next() {
             SearchStep::Match(a, b) | SearchStep::Reject(a, b) => {
@@ -3051,6 +3062,7 @@ pub mod verify {
         let haystack = symbolic_str(&mut buf);
         let chars: [char; 2] = kani::any();
         let mut s = chars.into_searcher(haystack);
+        unsafe { super::step_inv::WITNESS = usize::MAX };
         match s.next_back() {
             SearchStep::Match(a, b) | SearchStep::Reject(a, b) => {
                 assert_valid_range(haystack, a, b)
@@ -4173,8 +4185,9 @@ pub mod verify {
         |c| c == accept
     );
 
-    /// Every character a backward search method of one multi character searcher type passes over,
-    /// over a haystack whose length is not bounded, carries the verdict the method does not return.
+    /// Criteria 2 and 3 for a backward search method of one multi character searcher type over a
+    /// haystack whose length is not bounded, with every character it passes over having the verdict
+    /// it does not return.
     macro_rules! back_first_unbounded {
         ($hay:ident, $f:ident, $method:ident, $pa:expr, { $($setup:tt)* }, $state:expr, |$s:ident| $w:expr, |$c:ident| $acc:expr) => {
             #[kani::proof]
@@ -4208,7 +4221,7 @@ pub mod verify {
                         assert_valid_range($hay, a, b);
                         assert!(front <= a && b <= back);
                         let $c = step_char($hay, a, b);
-                        assert!(($acc) != $pa, "the returned range carries the verdict the method looks for");
+                        assert!(($acc) != $pa, "the returned range has the verdict the method looks for");
                         assert!(mces_window($w) == (front, a));
                         b
                     }
@@ -4222,7 +4235,7 @@ pub mod verify {
                     assert!(ok_k, "the witness names a boundary inside the haystack");
                     let w = w_k;
                     assert!(end + w <= k, "a character passed over begins inside the window");
-                    assert!(acc_k == $pa, "a character passed over carries the other verdict");
+                    assert!(acc_k == $pa, "a character passed over has the other verdict");
                     kani::cover(r.is_some(), "the witness names a character passed over before a returned range");
                     kani::cover(r.is_none(), "the witness names a character passed over before None");
                     kani::cover(k < back, "the witness is not the last character of the window");
@@ -4269,10 +4282,11 @@ pub mod verify {
         |c| c == accept
     );
 
-    /// Criteria 2 and 3 for `next_reject` of one multi character searcher type over a haystack whose
-    /// length is not bounded.
-    macro_rules! reject_unbounded {
-        ($hay:ident, $f:ident, { $($setup:tt)* }, $state:expr, |$s:ident| $w:expr, |$c:ident| $acc:expr) => {
+    /// Criteria 2 and 3 for a forward search method of one multi character searcher type over a
+    /// haystack whose length is not bounded, with every character it passes over having the verdict
+    /// it does not return.
+    macro_rules! fwd_first_unbounded {
+        ($hay:ident, $f:ident, $method:ident, $pa:expr, { $($setup:tt)* }, $state:expr, |$s:ident| $w:expr, |$c:ident| $acc:expr) => {
             #[kani::proof]
             #[kani::unwind(4)]
             pub fn $f() {
@@ -4280,30 +4294,62 @@ pub mod verify {
                 $($setup)*
                 let mut $s = $state;
                 let (front, back) = mces_window($w);
+                let k: usize = kani::any();
+                let bytes = $hay.as_bytes();
+                let ok_k = k < $hay.len()
+                    && (k == 0 || (bytes[k] as i8) >= -0x40)
+                    && super::step_inv::char_at_ok(bytes, k);
+                let acc_k = if ok_k {
+                    let $c = step_char($hay, k, k + super::step_inv::width(bytes[k]));
+                    $acc
+                } else {
+                    false
+                };
+                unsafe {
+                    super::step_inv::WITNESS = k;
+                    super::step_inv::WITNESS_ACCEPTED = acc_k;
+                }
                 kani::cover($hay.len() > 1000, "the haystack is longer than a thousand bytes");
-                match $s.next_reject() {
+                let r = $s.$method();
+                let end = match r {
                     Some((a, b)) => {
                         assert_valid_range($hay, a, b);
                         assert!(front <= a);
                         let $c = step_char($hay, a, b);
-                        assert!(!($acc));
+                        assert!(($acc) != $pa, "the returned range has the verdict the method looks for");
                         assert!(mces_window($w) == (b, back));
-                        kani::cover(a > front, "next_reject skipped a match before the reject");
-                        kani::cover(b - a == 4, "next_reject returned a four byte character");
+                        kani::cover(a > front, "the method passed over a character before the returned range");
+                        kani::cover(b - a == 4, "the method returned a four byte character");
+                        a
                     }
                     None => {
                         assert!(mces_window($w) == (back, back));
-                        kani::cover(back > front, "next_reject found nothing in a nonempty window");
+                        kani::cover(back > front, "the method found nothing in a nonempty window");
+                        back
                     }
-                }
+                };
                 assert!(type_invariant_mces($w));
+                if front <= k && k < end && (k == 0 || (bytes[k] as i8) >= -0x40) {
+                    assert!(ok_k, "the witness names the start of a whole character");
+                    assert!(
+                        k + super::step_inv::width(bytes[k]) <= end,
+                        "a character passed over ends inside the window"
+                    );
+                    assert!(acc_k == $pa, "a character passed over has the other verdict");
+                    kani::cover(r.is_some(), "the witness names a character passed over before a returned range");
+                    kani::cover(r.is_none(), "the witness names a character passed over before None");
+                    kani::cover(k > front, "the witness is not the first character of the window");
+                    kani::cover(bytes[k] >= 0xF0, "the character passed over is four bytes wide");
+                }
             }
         };
     }
 
-    reject_unbounded!(
+    fwd_first_unbounded!(
         haystack,
-        verify_mces_next_reject_unbounded,
+        verify_mces_next_reject_first_unbounded,
+        next_reject,
+        true,
         {
             let chars: [char; 2] = kani::any();
         },
@@ -4311,9 +4357,23 @@ pub mod verify {
         |s| &s,
         |c| chars.contains(&c)
     );
-    reject_unbounded!(
+    fwd_first_unbounded!(
         haystack,
-        verify_ca_next_reject_unbounded,
+        verify_mces_next_match_first_unbounded,
+        next_match,
+        false,
+        {
+            let chars: [char; 2] = kani::any();
+        },
+        any_mces_for(haystack, chars),
+        |s| &s,
+        |c| chars.contains(&c)
+    );
+    fwd_first_unbounded!(
+        haystack,
+        verify_ca_next_reject_first_unbounded,
+        next_reject,
+        true,
         {
             let chars: [char; 2] = kani::any();
         },
@@ -4321,9 +4381,23 @@ pub mod verify {
         |s| &s.0,
         |c| chars.contains(&c)
     );
-    reject_unbounded!(
+    fwd_first_unbounded!(
         haystack,
-        verify_car_next_reject_unbounded,
+        verify_ca_next_match_first_unbounded,
+        next_match,
+        false,
+        {
+            let chars: [char; 2] = kani::any();
+        },
+        CharArraySearcher(any_mces_for(haystack, chars)),
+        |s| &s.0,
+        |c| chars.contains(&c)
+    );
+    fwd_first_unbounded!(
+        haystack,
+        verify_car_next_reject_first_unbounded,
+        next_reject,
+        true,
         {
             let chars: [char; 2] = kani::any();
         },
@@ -4331,9 +4405,23 @@ pub mod verify {
         |s| &s.0,
         |c| chars.contains(&c)
     );
-    reject_unbounded!(
+    fwd_first_unbounded!(
         haystack,
-        verify_csl_next_reject_unbounded,
+        verify_car_next_match_first_unbounded,
+        next_match,
+        false,
+        {
+            let chars: [char; 2] = kani::any();
+        },
+        CharArrayRefSearcher(any_mces_for(haystack, &chars)),
+        |s| &s.0,
+        |c| chars.contains(&c)
+    );
+    fwd_first_unbounded!(
+        haystack,
+        verify_csl_next_reject_first_unbounded,
+        next_reject,
+        true,
         {
             let chars: [char; 2] = kani::any();
             let n: usize = kani::any();
@@ -4343,9 +4431,25 @@ pub mod verify {
         |s| &s.0,
         |c| chars[..n].contains(&c)
     );
-    reject_unbounded!(
+    fwd_first_unbounded!(
         haystack,
-        verify_cp_next_reject_unbounded,
+        verify_csl_next_match_first_unbounded,
+        next_match,
+        false,
+        {
+            let chars: [char; 2] = kani::any();
+            let n: usize = kani::any();
+            kani::assume(n <= 2);
+        },
+        CharSliceSearcher(any_mces_for(haystack, &chars[..n])),
+        |s| &s.0,
+        |c| chars[..n].contains(&c)
+    );
+    fwd_first_unbounded!(
+        haystack,
+        verify_cp_next_reject_first_unbounded,
+        next_reject,
+        true,
         {
             let accept: char = kani::any();
         },
@@ -4353,84 +4457,11 @@ pub mod verify {
         |s| &s.0,
         |c| c == accept
     );
-
-    /// Criteria 2 and 3 for `next_match` of one multi character searcher type over a haystack whose
-    /// length is not bounded.
-    macro_rules! match_unbounded {
-        ($hay:ident, $f:ident, { $($setup:tt)* }, $state:expr, |$s:ident| $w:expr, |$c:ident| $acc:expr) => {
-            #[kani::proof]
-            #[kani::unwind(4)]
-            pub fn $f() {
-                let $hay = unbounded_haystack();
-                $($setup)*
-                let mut $s = $state;
-                let (front, back) = mces_window($w);
-                kani::cover($hay.len() > 1000, "the haystack is longer than a thousand bytes");
-                match $s.next_match() {
-                    Some((a, b)) => {
-                        assert_valid_range($hay, a, b);
-                        assert!(front <= a);
-                        let $c = step_char($hay, a, b);
-                        assert!($acc);
-                        assert!(mces_window($w) == (b, back));
-                        kani::cover(a > front, "next_match skipped a reject before the match");
-                        kani::cover(b - a == 4, "next_match returned a four byte character");
-                    }
-                    None => {
-                        assert!(mces_window($w) == (back, back));
-                        kani::cover(back > front, "next_match found nothing in a nonempty window");
-                    }
-                }
-                assert!(type_invariant_mces($w));
-            }
-        };
-    }
-
-    match_unbounded!(
+    fwd_first_unbounded!(
         haystack,
-        verify_mces_next_match_unbounded,
-        {
-            let chars: [char; 2] = kani::any();
-        },
-        any_mces_for(haystack, chars),
-        |s| &s,
-        |c| chars.contains(&c)
-    );
-    match_unbounded!(
-        haystack,
-        verify_ca_next_match_unbounded,
-        {
-            let chars: [char; 2] = kani::any();
-        },
-        CharArraySearcher(any_mces_for(haystack, chars)),
-        |s| &s.0,
-        |c| chars.contains(&c)
-    );
-    match_unbounded!(
-        haystack,
-        verify_car_next_match_unbounded,
-        {
-            let chars: [char; 2] = kani::any();
-        },
-        CharArrayRefSearcher(any_mces_for(haystack, &chars)),
-        |s| &s.0,
-        |c| chars.contains(&c)
-    );
-    match_unbounded!(
-        haystack,
-        verify_csl_next_match_unbounded,
-        {
-            let chars: [char; 2] = kani::any();
-            let n: usize = kani::any();
-            kani::assume(n <= 2);
-        },
-        CharSliceSearcher(any_mces_for(haystack, &chars[..n])),
-        |s| &s.0,
-        |c| chars[..n].contains(&c)
-    );
-    match_unbounded!(
-        haystack,
-        verify_cp_next_match_unbounded,
+        verify_cp_next_match_first_unbounded,
+        next_match,
+        false,
         {
             let accept: char = kani::any();
         },
