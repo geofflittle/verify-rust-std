@@ -96,6 +96,26 @@ unsafe impl<T: Sync> Sync for Iter<'_, T> {}
 #[stable(feature = "rust1", since = "1.0.0")]
 unsafe impl<T: Sync> Send for Iter<'_, T> {}
 
+#[cfg(kani)]
+impl<'a, T> Iter<'a, T> {
+    /// The start and end cursor words.
+    pub(crate) fn kani_cursor(&self) -> [*const T; 2] {
+        // SAFETY: `NonNull<T>` is `repr(transparent)` over `*const T`.
+        [unsafe { mem::transmute::<NonNull<T>, *const T>(self.ptr) }, self.end_or_len]
+    }
+
+    /// Sets the start and end cursor words.
+    pub(crate) unsafe fn kani_set_cursor(&self, w: [*const T; 2]) {
+        let s = self as *const Self as *mut Self;
+        // SAFETY: the caller passes the words `kani_cursor` has just returned, so the value
+        // is unchanged.
+        unsafe {
+            (*s).ptr = mem::transmute::<*const T, NonNull<T>>(w[0]);
+            (*s).end_or_len = w[1];
+        }
+    }
+}
+
 impl<'a, T> Iter<'a, T> {
     #[inline]
     pub(super) const fn new(slice: &'a [T]) -> Self {

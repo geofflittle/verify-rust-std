@@ -564,14 +564,11 @@ pub(crate) mod step_inv {
             }
             let lo = unsafe { crate::intrinsics::arith_offset(p, f as isize) };
             let hi = unsafe { crate::intrinsics::arith_offset(p, end as isize) };
-            let gw = &self.char_indices.iter.iter as *const crate::slice::Iter<'_, u8>
-                as *const [*const u8; 2];
-            if !unsafe { (*gw)[0] == lo && (*gw)[1] == hi } {
+            let gw = self.char_indices.iter.iter.kani_cursor();
+            if !(gw[0] == lo && gw[1] == hi) {
                 return false;
             }
-            unsafe {
-                *(gw as *mut [*const u8; 2]) = [lo, hi];
-            }
+            unsafe { self.char_indices.iter.iter.kani_set_cursor([lo, hi]) };
             if !(f == 0 || f == len || (bytes[f] as i8) >= -0x40) {
                 return false;
             }
@@ -585,9 +582,8 @@ pub(crate) mod step_inv {
             let len = bytes.len();
             let p = self.haystack as *const str as *const u8;
             let f = self.char_indices.front_offset;
-            let gw = &self.char_indices.iter.iter as *const crate::slice::Iter<'_, u8>
-                as *const [*const u8; 2];
-            let ha = unsafe { (*gw)[1] } as usize;
+            let gw = self.char_indices.iter.iter.kani_cursor();
+            let ha = gw[1] as usize;
             let pa = p as usize;
             if ha < pa {
                 return false;
@@ -599,12 +595,10 @@ pub(crate) mod step_inv {
             }
             let lo = unsafe { crate::intrinsics::arith_offset(p, f as isize) };
             let hi = unsafe { crate::intrinsics::arith_offset(p, b as isize) };
-            if !unsafe { (*gw)[0] == lo && (*gw)[1] == hi } {
+            if !(gw[0] == lo && gw[1] == hi) {
                 return false;
             }
-            unsafe {
-                *(gw as *mut [*const u8; 2]) = [lo, hi];
-            }
+            unsafe { self.char_indices.iter.iter.kani_set_cursor([lo, hi]) };
             if !(b == 0 || b == len || (bytes[b] as i8) >= -0x40) {
                 return false;
             }
